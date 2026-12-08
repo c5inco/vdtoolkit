@@ -232,10 +232,12 @@ impl Fit {
         let FitTo::Region(region) = self.to else {
             return (scale, dx, dy);
         };
-        let extent = extent(region.right - region.left, region.bottom - region.top);
-        if !extent.is_finite() || extent <= 0.0 {
+        let (width, height) = (region.right - region.left, region.bottom - region.top);
+        let valid = |side: f32| side.is_finite() && side > 0.0;
+        if !(valid(width) && valid(height)) {
             return (scale, dx, dy);
         }
+        let extent = extent(width, height);
         // Scale the region about its own center into the square, then move
         // that center onto the canvas center.
         let zoom = self.size / extent;

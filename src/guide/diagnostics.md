@@ -23,7 +23,9 @@
 - `minimum_api` is the lowest Android API level that draws the result.
 - `metrics` gives the size, the viewport, and `content_bounds`, the painted
   area in viewport units. For an icon, `viewport_*` and `content_bounds` are dp
-  on the icon's canvas.
+  on the icon's canvas. They are the bounds of the painted shapes before any
+  clip or mask, so they can be larger than what shows; `--fit-to content`
+  measures what shows instead.
 - A raster layer image instead has `"image": "png"`, `"webp"`, or `"jpg"` and
   `"compatibility": "not_applicable"`. `metrics.width` and `metrics.height`
   are its pixels.

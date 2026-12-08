@@ -3638,8 +3638,8 @@ fn cli_inspect_fit_to_content_keeps_hidden_paint_out_of_the_placement() {
         let actual = bounds[key].as_f64().unwrap();
         assert!((actual - expected).abs() < 0.2, "{key}: {bounds}");
     }
-    // The corners at (87, 43) reach 34.7dp: past 33 but inside 36, so a
-    // note. The rect past the viewBox would push it to a warning.
+    // The square's corner at (21, 43) reaches 34.8dp: past 33 but inside
+    // 36, so a note. The rect past the viewBox would push it to a warning.
     let reach = entry["diagnostics"]
         .as_array()
         .unwrap()

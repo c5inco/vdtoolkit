@@ -245,8 +245,8 @@ impl Fit {
         let center = canvas / 2.0;
         (
             scale * zoom,
-            center + (dx - (region.left + region.right) / 2.0) * zoom,
-            center + (dy - (region.top + region.bottom) / 2.0) * zoom,
+            center + (dx - (region.left + width / 2.0)) * zoom,
+            center + (dy - (region.top + height / 2.0)) * zoom,
         )
     }
 

@@ -249,7 +249,8 @@ impl Asset {
             message: format!(
                 "the content's center is {offset} the layer's center, because the artwork is \
                  off-center in its viewBox and --fit centers the viewBox; --fit-to content \
-                 centers the content"
+                 centers the content, that of the foreground and monochrome together when \
+                 both are given"
             ),
             location: None,
             suggestion: Some(

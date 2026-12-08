@@ -244,5 +244,7 @@ centre of the 108dp layer, because the art is off-centre in its viewBox and
 `--fit` centres the viewBox. The message names the offset. Pass
 `--fit-to content` to scale and centre the painted content instead, then
 inspect again, since `--fit` then sizes the content, and follow `VDT019`.
+With a monochrome layer, `adaptive` centres the two layers' combined
+content, so a pair whose combined content is already centred gains nothing.
 Keep the default when the offset is deliberate optical centring. Do not shift
 the viewBox by hand.

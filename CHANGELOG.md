@@ -8,6 +8,13 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `--replace` on `vdt adaptive` deletes the old layer files vdt used to only
+  name in a note, such as Android Studio's `drawable/ic_launcher_foreground.xml`,
+  when a plain text search of the XML in `res/` and the manifest beside it
+  finds no reference to them. It keeps a file, with a note saying why, when
+  something refers to it, when another version such as `values-night/` would be
+  left without it, or when it cannot tell. Without the flag nothing new is
+  deleted, and the note now mentions `--replace`.
 - `--fit-to content` on `vdt adaptive` and on `vdt inspect` and `vdt check`
   with `--as adaptive-foreground` scales and centres the painted content of a foreground
   or monochrome layer, instead of its viewBox, into the `--fit` square. Art

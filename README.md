@@ -114,6 +114,7 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 | `--fit-to viewbox\|content` | What `--fit` scales and centers: the SVG's viewBox (default) or its painted content, for art drawn off-center in its viewBox. Under `content` the foreground and monochrome share one placement, centered on the union of their content, and paint past the viewBox stays hidden. `content` needs the foreground and any monochrome layer as SVGs, since a raster layer cannot be moved to match. |
 | `--name <name>` | Resource name (`ic_launcher` by default). |
 | `--legacy` | Also write a pre-API 26 48dp icon (`mipmap/<name>.xml`, or `mipmap-anydpi-v24/` plus density WebPs for API 21–23 when the vector uses API 24 features), removing conflicting legacy mipmap files. |
+| `--replace` | Delete old layer files the icon no longer uses, such as the template's `drawable/ic_launcher_foreground.xml`, when a text search of `res/` XML and the manifest finds no reference to them. Reports each file removed or kept, and why. |
 | `--optimize` | Shorten numbers and path data in generated vectors after fitting. |
 
 | Code | Meaning |

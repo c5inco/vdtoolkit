@@ -8,6 +8,8 @@
 
 use tiny_skia as sk;
 
+use crate::analysis::Bounds;
+
 use crate::vector::{
     BlendMode, ClipOp, FillRule, LineCap, LineJoin, MaskKind, Paint, PathCommand, PathData,
     TileMode, VectorClip, VectorDrawable, VectorGroup, VectorMask, VectorNode, VectorPath,
@@ -189,29 +191,168 @@ fn draw_path(
         .as_ref()
         .and_then(|stroke| shader(stroke, path.stroke_alpha))
     {
-        let stroke = sk::Stroke {
-            width: path.stroke_width,
-            miter_limit: path.stroke_miter,
-            line_cap: match path.stroke_cap {
-                LineCap::Butt => sk::LineCap::Butt,
-                LineCap::Round => sk::LineCap::Round,
-                LineCap::Square => sk::LineCap::Square,
-            },
-            line_join: match path.stroke_join {
-                LineJoin::Miter => sk::LineJoin::Miter,
-                LineJoin::Round => sk::LineJoin::Round,
-                LineJoin::Bevel => sk::LineJoin::Bevel,
-            },
-            dash: path
-                .dash
-                .as_ref()
-                .and_then(|dash| sk::StrokeDash::new(dash.intervals.clone(), dash.offset)),
-        };
         let paint = sk::Paint {
             shader,
             ..sk::Paint::default()
         };
-        pixmap.stroke_path(&geometry, &paint, &stroke, transform, clip);
+        pixmap.stroke_path(&geometry, &paint, &stroke(path), transform, clip);
+    }
+}
+
+fn stroke(path: &VectorPath) -> sk::Stroke {
+    sk::Stroke {
+        width: path.stroke_width,
+        miter_limit: path.stroke_miter,
+        line_cap: match path.stroke_cap {
+            LineCap::Butt => sk::LineCap::Butt,
+            LineCap::Round => sk::LineCap::Round,
+            LineCap::Square => sk::LineCap::Square,
+        },
+        line_join: match path.stroke_join {
+            LineJoin::Miter => sk::LineJoin::Miter,
+            LineJoin::Round => sk::LineJoin::Round,
+            LineJoin::Bevel => sk::LineJoin::Bevel,
+        },
+        dash: path
+            .dash
+            .as_ref()
+            .and_then(|dash| sk::StrokeDash::new(dash.intervals.clone(), dash.offset)),
+    }
+}
+
+/// One box in viewport units for each fill and stroke `drawable` paints,
+/// holding everything it can paint. Measured from the geometry, not
+/// rendered, so no raster size can miss a thin shape.
+///
+/// Fills and stroke outlines, caps and joins included, are measured exactly.
+/// A clip path narrows what follows it to the box of its shapes, and a
+/// mask's region narrows its group the same way; neither is narrowed
+/// further, so a box can be larger than its paint, never smaller. A shape
+/// clipped away entirely has no box.
+pub(crate) fn painted_boxes(drawable: &VectorDrawable) -> Vec<Bounds> {
+    let mut painted = Vec::new();
+    measure_nodes(
+        &drawable.children,
+        sk::Transform::identity(),
+        None,
+        &mut painted,
+    );
+    painted
+}
+
+fn measure_nodes(
+    nodes: &[VectorNode],
+    transform: sk::Transform,
+    inherited: Option<Bounds>,
+    painted: &mut Vec<Bounds>,
+) {
+    let mut clip = inherited;
+    for node in nodes {
+        match node {
+            VectorNode::ClipPath(clip_path) if clip_path.op == ClipOp::Intersect => {
+                // A shape that cannot be built covers nothing, so a clip path
+                // with none that can clips everything away.
+                let shapes = clip_path
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| {
+                        build(&shape.data)?
+                            .transform(transform)?
+                            .compute_tight_bounds()
+                    })
+                    .map(bounds)
+                    .reduce(union)
+                    .unwrap_or(EMPTY);
+                clip = Some(clip.map_or(shapes, |clip| intersection(clip, shapes)));
+            }
+            // A difference only takes paint away.
+            VectorNode::ClipPath(_) => {}
+            VectorNode::Group(group) => {
+                let transform = transform.pre_concat(group.transform());
+                let region = group
+                    .mask
+                    .as_ref()
+                    .and_then(|mask| mask.region.as_ref())
+                    .map(|region| {
+                        build(region)
+                            .and_then(|path| path.transform(transform))
+                            .and_then(|path| path.compute_tight_bounds())
+                            .map_or(EMPTY, bounds)
+                    });
+                let clip = match (clip, region) {
+                    (Some(clip), Some(region)) => Some(intersection(clip, region)),
+                    (clip, region) => clip.or(region),
+                };
+                measure_nodes(&group.children, transform, clip, painted);
+            }
+            VectorNode::Path(path) => {
+                let Some(geometry) = build(&path.path_data) else {
+                    continue;
+                };
+                let fill = path
+                    .fill
+                    .as_ref()
+                    .and_then(|fill| shader(fill, path.fill_alpha))
+                    .and_then(|_| geometry.clone().transform(transform));
+                // The outline is stroked before the transform, as drawing
+                // strokes it, so a scaled group scales its width too.
+                let stroke = path
+                    .stroke
+                    .as_ref()
+                    .and_then(|stroke| shader(stroke, path.stroke_alpha))
+                    .and_then(|_| {
+                        let scale = transform.get_scale();
+                        geometry.stroke(&stroke(path), scale.0.max(scale.1).max(1.0) * 16.0)
+                    })
+                    .and_then(|outline| outline.transform(transform));
+                for outline in [fill, stroke].into_iter().flatten() {
+                    let Some(mut shape) = outline.compute_tight_bounds().map(bounds) else {
+                        continue;
+                    };
+                    if let Some(clip) = clip {
+                        shape = intersection(shape, clip);
+                    }
+                    if shape.right >= shape.left && shape.bottom >= shape.top {
+                        painted.push(shape);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bounds that hold nothing, which stay empty through any intersection.
+const EMPTY: Bounds = Bounds {
+    left: f32::INFINITY,
+    top: f32::INFINITY,
+    right: f32::NEG_INFINITY,
+    bottom: f32::NEG_INFINITY,
+};
+
+fn bounds(rect: sk::Rect) -> Bounds {
+    Bounds {
+        left: rect.left(),
+        top: rect.top(),
+        right: rect.right(),
+        bottom: rect.bottom(),
+    }
+}
+
+fn union(a: Bounds, b: Bounds) -> Bounds {
+    Bounds {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+
+fn intersection(a: Bounds, b: Bounds) -> Bounds {
+    Bounds {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
     }
 }
 

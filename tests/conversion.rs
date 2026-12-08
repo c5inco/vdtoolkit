@@ -2298,6 +2298,39 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
     let bleed = r##"<rect x="-10" y="-10" width="128" height="128" fill="#000"/>"##;
     let narrow = fitted(bleed, "0 0 108 108", 107.8);
     assert_eq!(narrow.analysis.metrics.clip_paths, 1);
+    // Paint is measured, not sampled: a gradient that paints only a tenth
+    // of a dp at 26.5dp, between the pixel centres of a 432px render, still
+    // takes the clip, and a tiny fit costs no more than a large one.
+    let band = r##"<defs><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="-2" x2="0">
+        <stop offset="0.45" stop-opacity="0"/><stop offset="0.5"/><stop offset="0.55" stop-opacity="0"/>
+        </linearGradient></defs><rect x="-2" y="40" width="22" height="20" fill="url(#b)"/>"##;
+    assert_eq!(
+        fitted(band, "0 0 108 108", 54.0)
+            .analysis
+            .metrics
+            .clip_paths,
+        1
+    );
+    assert_eq!(
+        fitted(
+            r##"<rect x="-1e5" y="-1e5" width="2e5" height="2e5" fill="#000"/>"##,
+            "0 0 108 108",
+            0.005
+        )
+        .analysis
+        .metrics
+        .clip_paths,
+        1
+    );
+    // Paint past the canvas is hidden by the canvas, so a sliver of it
+    // beside the viewBox needs no clip.
+    let sliver = fitted(
+        r##"<rect x="-0.24" y="40" width="0.13" height="20" fill="#000"/>
+        <rect x="10" y="10" width="20" height="20" fill="#000"/>"##,
+        "0 0 108 108",
+        107.8,
+    );
+    assert_eq!(sliver.analysis.metrics.clip_paths, 0);
     // A notification icon fitted inside its canvas keeps the clip too: at
     // 20dp the viewBox lands on 2..22dp, pixels 8..88 at 4px per dp.
     let mut notification = vdtoolkit::convert(

@@ -59,7 +59,9 @@ base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
 On Windows, hash the `.tar.gz` archive with `Get-FileHash -Algorithm SHA256`
 and compare it to the digest in the `.sha256` file. Extract only if they
 match. The archive holds `vdt.exe`: put it in a directory of the user's
-choosing, and ask them to add that directory to `PATH`.
+choosing, check it with `& "<dir>\vdt.exe" --version`, and ask them to add
+that directory to their user `PATH`; until a new shell picks that up, run it
+by full path.
 
 If `~/.local/bin` is not on `PATH`, prepend it for this session with
 `export PATH="$HOME/.local/bin:$PATH"`, and tell the user to add that line to

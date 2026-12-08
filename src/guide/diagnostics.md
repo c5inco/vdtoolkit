@@ -13,7 +13,7 @@ vdt check icons/ --format json | jq -r '.[] | "\(.path): \(.compatibility // .er
 These show the report. A pipe's exit status is `jq`'s, so to gate CI on the
 report, see `vdt guide ci`.
 
-Each entry looks like this one, from
+Each entry looks like this one, abridged, from
 `vdt inspect logo.svg --as adaptive-foreground --fit 66 --format json`:
 
 ```json

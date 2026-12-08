@@ -676,6 +676,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simplecss",
+ "svgtypes",
  "tempfile",
  "thiserror",
  "tiny-skia",

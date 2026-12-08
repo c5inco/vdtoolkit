@@ -23,8 +23,29 @@ pub(crate) fn render(drawable: &VectorDrawable, width: u32, height: u32) -> Opti
         width as f32 / drawable.viewport_width,
         height as f32 / drawable.viewport_height,
     );
-    draw_nodes(&mut pixmap, &drawable.children, transform, None);
+    draw(&mut pixmap, drawable, transform, ZeroWidth::Omitted);
     Some(pixmap)
+}
+
+/// What a stroke whose width prints as zero draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZeroWidth {
+    /// Nothing: the XML vdt writes leaves the stroke out.
+    Omitted,
+    /// A one-pixel hairline, as Android draws `android:strokeWidth="0"` in
+    /// XML that already says it.
+    Hairline,
+}
+
+/// Draw `drawable` onto `pixmap`, with `transform` mapping viewport units to
+/// pixels.
+pub(crate) fn draw(
+    pixmap: &mut sk::Pixmap,
+    drawable: &VectorDrawable,
+    transform: sk::Transform,
+    zero: ZeroWidth,
+) {
+    draw_nodes(pixmap, &drawable.children, transform, None, zero);
 }
 
 /// Draw nodes in order. A `<clip-path>` narrows the clip for the siblings
@@ -35,6 +56,7 @@ fn draw_nodes(
     nodes: &[VectorNode],
     transform: sk::Transform,
     inherited: Option<&sk::Mask>,
+    zero: ZeroWidth,
 ) {
     let mut local: Option<sk::Mask> = None;
     for node in nodes {
@@ -44,8 +66,8 @@ fn draw_nodes(
                 let mask = narrow(pixmap, clip, clip_path, transform);
                 local = Some(mask);
             }
-            VectorNode::Group(group) => draw_group(pixmap, group, transform, clip),
-            VectorNode::Path(path) => draw_path(pixmap, path, transform, clip),
+            VectorNode::Group(group) => draw_group(pixmap, group, transform, clip, zero),
+            VectorNode::Path(path) => draw_path(pixmap, path, transform, clip, zero),
         }
     }
 }
@@ -58,16 +80,17 @@ fn draw_group(
     group: &VectorGroup,
     transform: sk::Transform,
     clip: Option<&sk::Mask>,
+    zero: ZeroWidth,
 ) {
     let transform = transform.pre_concat(group.transform());
     if !group.needs_layer() {
-        draw_nodes(pixmap, &group.children, transform, clip);
+        draw_nodes(pixmap, &group.children, transform, clip, zero);
         return;
     }
     let mut layer = layer_like(pixmap);
-    draw_nodes(&mut layer, &group.children, transform, clip);
+    draw_nodes(&mut layer, &group.children, transform, clip, zero);
     if let Some(mask) = &group.mask {
-        apply_mask(&mut layer, mask, transform);
+        apply_mask(&mut layer, mask, transform, zero);
     }
     pixmap.draw_pixmap(
         0,
@@ -85,9 +108,14 @@ fn draw_group(
 
 /// Composite a mask into the layer it scopes, the way `BlendMode.DstIn` does:
 /// what the mask leaves transparent is taken away.
-fn apply_mask(layer: &mut sk::Pixmap, mask: &VectorMask, transform: sk::Transform) {
+fn apply_mask(
+    layer: &mut sk::Pixmap,
+    mask: &VectorMask,
+    transform: sk::Transform,
+    zero: ZeroWidth,
+) {
     let mut content = layer_like(layer);
-    draw_nodes(&mut content, &mask.children, transform, None);
+    draw_nodes(&mut content, &mask.children, transform, None, zero);
     if let Some(region) = &mask.region {
         let mut region_mask =
             sk::Mask::new(layer.width(), layer.height()).expect("pixmap size is non-zero");
@@ -166,6 +194,7 @@ fn draw_path(
     path: &VectorPath,
     transform: sk::Transform,
     clip: Option<&sk::Mask>,
+    zero: ZeroWidth,
 ) {
     let Some(geometry) = build(&path.path_data) else {
         return;
@@ -191,7 +220,7 @@ fn draw_path(
     if let Some(shader) = path
         .stroke
         .as_ref()
-        .filter(|_| serializes_nonzero(path.stroke_width))
+        .filter(|_| zero == ZeroWidth::Hairline || serializes_nonzero(path.stroke_width))
         .and_then(|stroke| shader(stroke, path.stroke_alpha))
     {
         let paint = sk::Paint {
@@ -467,7 +496,7 @@ fn shader(paint: &Paint, alpha: f32) -> Option<sk::Shader<'static>> {
     Some(shader)
 }
 
-fn build(data: &PathData) -> Option<sk::Path> {
+pub(crate) fn build(data: &PathData) -> Option<sk::Path> {
     let mut builder = sk::PathBuilder::new();
     for command in &data.0 {
         match *command {

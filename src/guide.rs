@@ -8,7 +8,7 @@ use clap::ValueEnum;
 pub enum Topic {
     /// Picking a command and the inspect, fix, generate, wire-up workflow.
     Workflow,
-    /// Adaptive launcher icons: layers, --fit, --legacy, --replace, the manifest.
+    /// Adaptive launcher icons: layers, --fit, preview, --legacy, --replace, the manifest.
     Adaptive,
     /// Notification icons: flattening, --fit, setSmallIcon.
     Notification,

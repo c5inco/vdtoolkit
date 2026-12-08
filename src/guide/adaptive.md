@@ -102,6 +102,27 @@ does not count. Do not shift the viewBox by hand.
 - It needs the foreground and any monochrome layer as SVGs: a raster layer
   is copied unchanged, so it could not move to stay aligned.
 
+## See it: `preview`
+
+`preview` renders the icon to one PNG contact sheet: the whole 108dp layer
+with what masks cut away shaded, the icon under a circle, a squircle, and a
+rounded square, and the themed icon when there is a monochrome layer. Look at
+it before and after generating instead of guessing from numbers.
+
+```sh
+vdt preview --foreground logo.svg --background-color '#3DDC84' \
+    --monochrome logo.svg --fit 66 --safe-zone -o preview.png
+vdt preview --res app/src/main/res --safe-zone -o preview.png
+```
+
+It takes the same layer flags, `--fit`, and `--fit-to` as `adaptive`, so you
+can try fits without writing into `res/`. `--res` reads `mipmap-anydpi-v26/<name>.xml` and
+what it refers to instead, which also previews an icon Android Studio wrote;
+`--name` picks another icon, such as `ic_launcher_round`. `--safe-zone`
+outlines the 66dp circle key content belongs inside. Check that the mark is
+centred, that nothing important is cut by the squircle or the rounded square,
+and that the themed tile reads as a silhouette. Show the sheet to the user.
+
 ## Fitting a background SVG: `--background-fit`
 
 `cover`, the default, fills the layer and crops whatever overflows. That is

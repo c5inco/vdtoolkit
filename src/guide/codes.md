@@ -114,12 +114,14 @@ options. For a size taken from the viewBox, set `width` and `height` on the
 root `<svg>` instead. A gradient is transformed when anything maps its
 coordinates: `gradientTransform`, the default `objectBoundingBox` units, a
 transform on the path or its groups, or a viewBox other than
-`0 0 width height`. To remove it, bake every mapping into both the path geometry and the
-gradient coordinates, in `userSpaceOnUse` units, with no transforms left and
-the viewBox `0 0 width height`. A linear gradient's axis can be recomputed
-exactly, but a radial gradient stays exact only while the mapping
-keeps it circular. An elliptical radial gradient cannot be made circular
-without changing how it looks: ask the user, or convert without `--strict`.
+`0 0 width height`. To remove it, write the gradient in `userSpaceOnUse`
+units with `gradientTransform` and the bounding box applied to its own
+coordinates only, and apply path, group, and viewBox mappings to both the
+path geometry and the gradient coordinates, leaving no transforms and a
+viewBox of `0 0 width height`. A linear gradient's axis can be recomputed
+exactly, but a radial gradient stays exact only while the mapping keeps it
+circular. An elliptical radial gradient cannot be made circular without
+changing how it looks: ask the user, or convert without `--strict`.
 
 ## VDT012: unsupported stroke transform
 

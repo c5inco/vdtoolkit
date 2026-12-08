@@ -4899,7 +4899,7 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
             "{stdout}"
         );
         assert!(
-            stdout.contains(&format!("VDT011  {listed} (rect:3:1)")),
+            stdout.contains(&format!("VDT011  {listed} (first at rect:3:1)")),
             "{stdout}"
         );
     }

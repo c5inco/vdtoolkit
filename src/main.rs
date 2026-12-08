@@ -1607,7 +1607,18 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, args: &ReportArgs) {
         let location = diagnostic
             .location
             .as_ref()
-            .map(|value| format!(" ({}:{}:{})", value.element, value.line, value.column))
+            .map(|value| {
+                // VDT011 lists every construct but locates only the first.
+                let first = if diagnostic.code == DiagnosticCode::NormalizationRequired {
+                    "first at "
+                } else {
+                    ""
+                };
+                format!(
+                    " ({first}{}:{}:{})",
+                    value.element, value.line, value.column
+                )
+            })
             .unwrap_or_default();
         println!(
             "{}  {}{}",

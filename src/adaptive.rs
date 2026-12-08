@@ -465,45 +465,42 @@ pub(crate) fn legacy_icon(
         transform_nodes(&mut nodes, scale, offset, offset);
         nodes
     });
-    if let ([VectorNode::Path(plate)], [VectorNode::ClipPath(clip), rest @ ..]) =
-        (&mut back[..], &front[..])
-        && plate.stroke.is_none()
-        && matches!(plate.fill, Some(Paint::Solid(_)))
-        && rect_of(&plate.path_data).is_some_and(|plate| {
-            plate.left <= center - radius
-                && plate.top <= center - radius
-                && plate.right >= center + radius
-                && plate.bottom >= center + radius
-        })
-        && clip.op == ClipOp::Intersect
-        && let [shape] = &clip.shapes[..]
-        && let Some(rect) = rect_of(&shape.data)
-        && (rect.left..=rect.right).contains(&center)
-        && (rect.top..=rect.bottom).contains(&center)
-        && !contains_clip(rest)
-    {
-        let folded = circle_in_rect(center, center, radius, rect);
-        // The plate becomes the keyline, and the keyline and the fit's clip
-        // become the folded clip.
-        let change = (keyline.0.len() as isize - plate.path_data.0.len() as isize)
-            + (folded.0.len() as isize - keyline.0.len() as isize - shape.data.0.len() as isize);
-        plate.path_data = keyline;
-        // The clip and what it scopes go in a group of their own, because a
-        // clip comes before everything it scopes in Compose's writers.
-        let mut scoped = vec![VectorNode::ClipPath(VectorClip::intersect(folded))];
-        scoped.extend_from_slice(rest);
-        let mut children = back.clone();
-        children.push(VectorNode::Group(VectorGroup::new(scoped)));
-        return (
-            VectorDrawable {
-                width_dp: LEGACY_ICON_SIZE,
-                height_dp: LEGACY_ICON_SIZE,
-                viewport_width: LEGACY_ICON_SIZE,
-                viewport_height: LEGACY_ICON_SIZE,
-                children,
-            },
-            Some(change),
-        );
+    // A match guard rather than a `let` chain, which needs Rust 1.88.
+    match (&mut back[..], fit_clip(&front, center)) {
+        ([VectorNode::Path(plate)], Some((rect, fit_commands, rest)))
+            if plate.stroke.is_none()
+                && matches!(plate.fill, Some(Paint::Solid(_)))
+                && rect_of(&plate.path_data).is_some_and(|plate| {
+                    plate.left <= center - radius
+                        && plate.top <= center - radius
+                        && plate.right >= center + radius
+                        && plate.bottom >= center + radius
+                }) =>
+        {
+            let folded = circle_in_rect(center, center, radius, rect);
+            // The plate becomes the keyline, and the keyline and the fit's clip
+            // become the folded clip.
+            let change = (keyline.0.len() as isize - plate.path_data.0.len() as isize)
+                + (folded.0.len() as isize - keyline.0.len() as isize - fit_commands as isize);
+            plate.path_data = keyline;
+            // The clip and what it scopes go in a group of their own, because a
+            // clip comes before everything it scopes in Compose's writers.
+            let mut scoped = vec![VectorNode::ClipPath(VectorClip::intersect(folded))];
+            scoped.extend_from_slice(rest);
+            let mut children = back.clone();
+            children.push(VectorNode::Group(VectorGroup::new(scoped)));
+            return (
+                VectorDrawable {
+                    width_dp: LEGACY_ICON_SIZE,
+                    height_dp: LEGACY_ICON_SIZE,
+                    viewport_width: LEGACY_ICON_SIZE,
+                    viewport_height: LEGACY_ICON_SIZE,
+                    children,
+                },
+                Some(change),
+            );
+        }
+        _ => {}
     }
     let mut children = vec![VectorNode::ClipPath(VectorClip::intersect(keyline))];
     for nodes in [back, front] {
@@ -523,6 +520,24 @@ pub(crate) fn legacy_icon(
         },
         None,
     )
+}
+
+/// The rectangle a fit's clip scopes a foreground to, when that clip comes
+/// first, holds `center`, and is the foreground's only one; with how many
+/// commands it has and the nodes it scopes.
+fn fit_clip(nodes: &[VectorNode], center: f32) -> Option<(Bounds, usize, &[VectorNode])> {
+    let [VectorNode::ClipPath(clip), rest @ ..] = nodes else {
+        return None;
+    };
+    let [shape] = &clip.shapes[..] else {
+        return None;
+    };
+    let rect = rect_of(&shape.data)?;
+    (clip.op == ClipOp::Intersect
+        && (rect.left..=rect.right).contains(&center)
+        && (rect.top..=rect.bottom).contains(&center)
+        && !contains_clip(rest))
+    .then_some((rect, shape.data.0.len(), rest))
 }
 
 /// The bounds of path data that is one closed axis-aligned rectangle.

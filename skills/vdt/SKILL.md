@@ -108,29 +108,25 @@ to their shell profile; do not edit the profile yourself.
 `--format json` prints an array with one entry per file, even for one file:
 use `jq '.[0].diagnostics'` or `jq '.[].diagnostics'`, not `jq '.diagnostics'`.
 
-To check that a foreground or notification icon is centred, read
-`metrics.content_bounds` in the `vdt inspect --as ...` report. (A background
-fitted with `cover` can overflow the layer, and its bounds do not account for
-that crop.) For an SVG that converts, and for a PNG or WebP layer, the bounds
-are in dp on the icon's canvas, so compare `left` with
-`viewport_width - right` and `top` with `viewport_height - bottom` (not
-`width`, which is pixels for a raster layer).
-An entry with `error` has no metrics; otherwise `null` bounds mean no painted
-content was measured.
+For a launcher foreground, `vdt inspect --as adaptive-foreground` reports
+placement and size itself. Inspect with the `--fit-to` you will generate
+with, because it changes both.
 
-For an SVG that cannot convert, the bounds are unfitted, in its own viewport
-units, and can miss content vdt could not read: fix compatibility first.
-Even when it converts, the bounds are a first check: they ignore clip paths
-and are clamped to the source viewport before fitting, so preview clipped
-artwork, and artwork that crosses the SVG's viewBox, before calling it
-centred.
+- Centring: `VDT028` says when the content sits more than 1dp off the
+  layer's centre and which `--fit-to` fixes it. To check a notification icon,
+  or to measure by hand, compare `metrics.content_bounds` margins: `left`
+  with `viewport_width - right`, `top` with `viewport_height - bottom`.
+- Size: `safe_zone` (text: `Safe zone:` and `Fit:`) gives `reach`, how far
+  the art reaches from the centre, its `margin` to the 33dp safe radius,
+  `max_fit`, the largest `--fit` without `VDT019`, and `recommended_fit`,
+  which leaves comfortable room. Use `recommended_fit`. `max_fit` is a
+  ceiling, and art there looks cramped against the launcher's edge. Inspect
+  again with the fit you pick, and check it against the monochrome too.
+- A PNG or WebP layer is never scaled or moved, so it gets `reach` and
+  `margin` but no fits. Its artwork has to be redrawn: closer to the centre,
+  smaller, or both. Then inspect again.
 
-For an adaptive foreground, `VDT019` also says how far the painted content
-reaches from the centre. For an SVG its suggestion names a `--fit` that should
-keep it inside the safe zone; inspect again with that fit before generating.
-A PNG or WebP layer is never scaled or moved, so its artwork has to be
-redrawn on the same canvas: closer to the centre, smaller, or both. Then
-inspect again.
+Then render the icon with `vdt preview --safe-zone` to see the result.
 
 ## Rules
 

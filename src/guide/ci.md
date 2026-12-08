@@ -14,11 +14,12 @@ vdt check res-src/notifications/ --as notification --fit 20
 So it can gate a pull request on source SVGs. With `--as`, it also fails on
 nothing but errors: icon warnings such as `VDT019` are reported but do not
 change the exit code. Read the JSON if warnings should block a merge. It is
-an array with one entry per file, so iterate it:
+an array with one entry per file, so iterate it. Save the report rather than
+piping it, so `check`'s own failures still fail the job:
 
 ```sh
-vdt check res-src/ --as notification --format json \
-    | jq -e '[.[] | .diagnostics[]? | select(.severity == "warning")] | length == 0'
+vdt check res-src/ --as notification --format json > report.json || exit
+jq -e '[.[] | .diagnostics[]? | select(.severity == "warning")] | length == 0' report.json
 ```
 
 To regenerate checked-in resources reproducibly, run the same `convert`,

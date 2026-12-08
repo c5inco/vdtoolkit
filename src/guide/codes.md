@@ -114,9 +114,11 @@ options. For a size taken from the viewBox, set `width` and `height` on the
 root `<svg>` instead. A gradient is transformed when anything maps its
 coordinates: `gradientTransform`, the default `objectBoundingBox` units, a
 transform on the path or its groups, or a viewBox that differs from the
-size. Writing its coordinates in `userSpaceOnUse` units of the final drawing
-removes that; a linear gradient's axis can always be recomputed exactly, but a
-radial gradient stays exact only while the mapping keeps it circular. An
+size. To remove it, bake every mapping into both the path geometry and the
+gradient coordinates, in `userSpaceOnUse` units, with no transforms left and
+the viewBox equal to the size. A linear gradient's axis can always be
+recomputed exactly, but a radial gradient stays exact only while the mapping
+keeps it circular. An
 elliptical radial gradient cannot be made circular without changing how it
 looks: ask the user, or convert without `--strict`.
 

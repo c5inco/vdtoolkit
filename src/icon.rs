@@ -61,8 +61,9 @@ const OFF_CENTER_NOTE: f32 = 1.0;
 impl Asset {
     /// Turn this asset into an icon of `kind`, scaled uniformly and centered
     /// so the source viewport, or for an adaptive foreground under
-    /// [`FitTo::Content`] its painted content, fits inside a `fit` dp square
-    /// on the kind's canvas, and record what that found as diagnostics.
+    /// [`FitTo::Content`] or [`FitTo::Optical`] its painted content, fits
+    /// inside a `fit` dp square on the kind's canvas, and record what that
+    /// found as diagnostics.
     ///
     /// A notification icon is flattened to white first, as
     /// [`Asset::to_notification_icon`] does, and the flattening is reported
@@ -239,7 +240,8 @@ impl Asset {
     }
 
     /// A note when a fitted foreground's content is centered noticeably away
-    /// from the layer's center, which `--fit-to content` corrects.
+    /// from the layer's center, which `--fit-to content` and
+    /// `--fit-to optical` correct.
     fn off_center_finding(&self) -> Option<Diagnostic> {
         let bounds =
             adaptive::painted_bounds(&self.drawable, self.analysis.metrics.content_bounds?)?;
@@ -269,15 +271,17 @@ impl Asset {
             message: format!(
                 "the content's center is {offset} the layer's center, because the artwork is \
                  off-center in its viewBox and --fit centers the viewBox; --fit-to content \
-                 centers the content, that of the foreground and monochrome together when \
-                 both are given"
+                 centers the content, and --fit-to optical centers it by its weight, that of \
+                 the foreground and monochrome together when both are given"
             ),
             location: None,
             suggestion: Some(
-                "Pass --fit-to content to scale and center the painted content instead, then \
-                 inspect again: --fit then sizes the content, not the viewBox. It needs the \
-                 foreground and any monochrome layer as SVGs. Keep the viewBox fit if the \
-                 offset is deliberate optical centering."
+                "Pass --fit-to content to scale and center the painted content instead, or \
+                 --fit-to optical when its weight sits to one side, as a triangle's or a map \
+                 pin's does, then inspect again: --fit then sizes the content, not the viewBox. \
+                 Both need the foreground and any monochrome layer as SVGs. If the offset is \
+                 deliberate optical centering, keep the viewBox fit or use --fit-to optical, \
+                 which centers optically by itself."
                     .to_owned(),
             ),
         })

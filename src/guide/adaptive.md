@@ -97,10 +97,37 @@ does not count. Do not shift the viewBox by hand.
 - Paint outside the viewBox stays hidden, as it is in the SVG. The content
   measured is what the SVG shows, so the layer shows exactly that, centred.
 - A small offset can be deliberate optical centring, such as a play triangle
-  nudged right. Keep the default then.
+  nudged right. Keep the default then, or use `--fit-to optical`, which
+  centres optically by itself.
 - The background always places its viewBox.
 - It needs the foreground and any monochrome layer as SVGs: a raster layer
   is copied unchanged, so it could not move to stay aligned.
+
+## Weight to one side: `--fit-to optical`
+
+Centring the bounds is not what the eye sees for a shape whose weight sits
+to one side: a triangle with its apex up looks low, a play triangle looks
+left, and a map pin looks high. `--fit-to optical` places the content as
+`content` does, then moves it halfway from the centre of its bounds toward
+the centre of its painted area. Centring the painted area itself overcorrects:
+the triangle then looks high.
+
+- The painted area counts each pixel by its alpha, so a half-transparent
+  shape or an antialiased edge weighs less than solid paint, and holes weigh
+  nothing. Colour does not count; the launcher's background and theme are
+  unknown, and a monochrome layer has only alpha.
+- Symmetric art does not move: its painted area is centred in its bounds.
+- The art stays inside the `--fit` square. When the shift would push it past
+  an edge, it is scaled down until it fits, so it can come out a little
+  smaller than under `content` (about 10% for an upright triangle). A shape
+  narrower than the square on the axis it shifts along, such as a play
+  triangle, uses that room first and keeps its size. `VDT019` measures the
+  shifted art, so inspect with `--fit-to optical` and follow it.
+- With a monochrome layer the two share one placement: the union of their
+  content, shifted toward the mean of their painted centres, each layer
+  counting once.
+- The same rules as `content` apply otherwise: SVG layers only, paint past
+  the viewBox hidden, and the background placed by its viewBox.
 
 ## See it: `preview`
 

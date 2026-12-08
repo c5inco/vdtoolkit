@@ -368,10 +368,16 @@ impl VectorDrawable {
 fn contains_gradient(nodes: &[VectorNode]) -> bool {
     nodes.iter().any(|node| match node {
         VectorNode::Group(group) => contains_gradient(&group.children),
-        VectorNode::Path(path) => [&path.fill, &path.stroke]
-            .into_iter()
-            .flatten()
-            .any(Paint::is_gradient),
+        // The writer leaves out a stroke whose width prints as zero.
+        VectorNode::Path(path) => [
+            path.fill.as_ref(),
+            path.stroke
+                .as_ref()
+                .filter(|_| serializes_nonzero(path.stroke_width)),
+        ]
+        .into_iter()
+        .flatten()
+        .any(Paint::is_gradient),
         VectorNode::ClipPath(_) => false,
     })
 }

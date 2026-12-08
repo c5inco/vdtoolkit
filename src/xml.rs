@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use crate::vector::{
     Color, FillRule, GradientStop, LineCap, LineJoin, Paint, PathCommand, TileMode, VectorDrawable,
-    VectorNode, VectorPath,
+    VectorNode, VectorPath, serializes_nonzero,
 };
 
 /// Serialize a drawable. `short_paths` spells path data in its shortest form,
@@ -181,7 +181,14 @@ fn write_path(
             let _ = writeln!(xml, "{attribute_indent}android:fillType=\"evenOdd\"");
         }
     }
-    if let Some(paint) = &path.stroke {
+    // A stroke whose width prints as zero is left out: Android draws
+    // `android:strokeWidth="0"` as a hairline, one pixel wide, where the SVG
+    // draws nothing.
+    if let Some(paint) = path
+        .stroke
+        .as_ref()
+        .filter(|_| serializes_nonzero(path.stroke_width))
+    {
         match paint {
             Paint::Solid(color) => {
                 let _ = writeln!(

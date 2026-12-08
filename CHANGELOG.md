@@ -47,6 +47,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A stroke whose width prints as zero, such as `stroke-width="0.0004"` after
+  `--optimize` rounds it, is left out of the drawable instead of written as
+  `android:strokeWidth="0"`. Android draws a zero-width stroke as a one-pixel
+  hairline, where the SVG draws nothing. `compose` already left out a stroke of
+  width zero and now also leaves out one too thin to print.
 - A fitted adaptive layer or notification icon no longer shows paint that
   reaches past the SVG's viewport, such as a stroke or a round cap that crosses
   its edge. The viewport is the SVG's width and height, or its viewBox when it

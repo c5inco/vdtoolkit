@@ -18,7 +18,7 @@ follow [Semantic Versioning](https://semver.org/).
   shows, centred. The foreground and monochrome share one placement, centred
   on the union of both layers' content, so they stay aligned. `viewbox`, the
   default, keeps the existing placement, and the background is unaffected. The
-  library has `FitTo`, a `Fit::to` field, and `Asset::content_region` for the
+  internal Rust API gains `FitTo`, a `Fit::to` field, and `Asset::content_region` for the
   shared placement; `inspect --format json` reports `fit_to` for an adaptive
   foreground.
 - `VDT028`, a note when a foreground's content sits more than 1dp off the

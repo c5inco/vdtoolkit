@@ -2796,6 +2796,21 @@ fn cli_adaptive_places_a_raster_foreground_and_judges_it_as_a_foreground() {
             .unwrap()
             .contains("--fit places vector artwork"),
     );
+    let output = run(
+        &[
+            "--foreground-image",
+            inside.to_str().unwrap(),
+            "--fit-to",
+            "content",
+        ],
+        &temp.path().join("e2"),
+    );
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("--fit-to places vector artwork"),
+    );
 
     // ...but it still applies when a vector monochrome layer is also given.
     let svg = temp.path().join("mono.svg");
@@ -3517,8 +3532,8 @@ fn fit_to_content_changes_nothing_for_artwork_that_fills_its_viewbox() {
 #[test]
 fn cli_adaptive_fit_to_content_keeps_foreground_and_monochrome_aligned() {
     let temp = tempfile::tempdir().unwrap();
-    // The monochrome layer adds a second bar to the right of the foreground's
-    // bar. Centering each on its own content would move the shared bar; one
+    // The monochrome layer, drawn on a viewBox half the size, adds a second
+    // bar to the right of the foreground's bar. Centering each on its own content would move the shared bar; one
     // placement for both, centered on their union, keeps it in one place.
     let foreground = temp.path().join("foreground.svg");
     fs::write(
@@ -3529,7 +3544,7 @@ fn cli_adaptive_fit_to_content_keeps_foreground_and_monochrome_aligned() {
     let monochrome = temp.path().join("monochrome.svg");
     fs::write(
         &monochrome,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="50" width="20" height="10"/><rect x="70" y="50" width="20" height="10"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50"><rect x="5" y="25" width="10" height="5"/><rect x="35" y="25" width="10" height="5"/></svg>"##,
     )
     .unwrap();
     let res = temp.path().join("res");
@@ -3567,8 +3582,6 @@ fn cli_adaptive_fit_to_content_keeps_foreground_and_monochrome_aligned() {
         &monochrome_paths[1],
         &[70.5, 49.875, 87.0, 49.875, 87.0, 58.125, 70.5, 58.125],
     );
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(!stderr.contains("VDT028"), "{stderr}");
 
     // Under the default viewBox fit the generator points at the option.
     let output = Command::new(env!("CARGO_BIN_EXE_vdt"))

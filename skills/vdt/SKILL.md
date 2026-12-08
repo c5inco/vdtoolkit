@@ -34,8 +34,9 @@ If the installed `vdt` has no `guide` command, it predates it: use
 - Inspect before you generate, with the options you will generate with.
 - Changing options, such as the `--fit` a diagnostic suggests, is yours to
   do. For a launcher icon whose art is off-centre in its viewBox (`VDT028`),
-  use `--fit-to content` rather than editing the viewBox. Changing the artwork changes how it looks: say what you would change
-  and why, and get the user's agreement before editing the SVG.
+  use `--fit-to content` rather than editing the viewBox. Changing the
+  artwork changes how it looks: say what you would change and why, and get
+  the user's agreement before editing the SVG.
 - Never make an error go away by deleting content silently, and never
   hand-edit the XML vdt writes.
 - Ask before deleting existing resources yourself. `adaptive --legacy`

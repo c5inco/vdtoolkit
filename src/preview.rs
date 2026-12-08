@@ -675,7 +675,9 @@ impl Resources {
                 self.layer(node, depth, inner)
             }
             "vector" => {
-                let drawable = vector_xml::read_node(node, &|value| self.color(value))?;
+                let [left, top, right, bottom] = bounds;
+                let aspect = (right - left) / (bottom - top);
+                let drawable = vector_xml::read_node(node, aspect, &|value| self.color(value))?;
                 Ok(PreviewLayer::from_source(Source::Vector(drawable)).within(bounds))
             }
             "color" => {
@@ -757,19 +759,25 @@ impl Resources {
                 "@android:color/black" => "#FF000000".to_owned(),
                 "@android:color/transparent" => "#00000000".to_owned(),
                 other => {
-                    let name = other.strip_prefix("@color/").ok_or_else(|| {
-                        Error::InvalidInput(format!(
-                            "cannot preview color {other:?}; use a #RRGGBB literal or a \
-                             @color/ resource"
-                        ))
-                    })?;
+                    let name = other
+                        .strip_prefix("@color/")
+                        .filter(|name| crate::is_resource_name(name))
+                        .ok_or_else(|| {
+                            Error::InvalidInput(format!(
+                                "cannot preview color {other:?}; use a #RRGGBB literal or a \
+                                 @color/ resource"
+                            ))
+                        })?;
                     let declared = self.colors.get(name);
                     // A color state list in a color folder is the same
                     // resource; when its folder ranks higher it is the one a
                     // device reads, and preview cannot read it.
-                    if let Some((list_rank, list)) = self.ranked_file("color", name, &["xml"])
-                        && declared.is_none_or(|(rank, _)| list_rank >= *rank)
-                    {
+                    let list =
+                        self.ranked_file("color", name, &["xml"])
+                            .filter(|(list_rank, _)| {
+                                declared.is_none_or(|(rank, _)| list_rank >= rank)
+                            });
+                    if let Some((_, list)) = list {
                         return Err(Error::InvalidInput(format!(
                             "@color/{name} is the color state list {}, which preview cannot \
                              read",

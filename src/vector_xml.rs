@@ -22,9 +22,10 @@ const AAPT: &str = "http://schemas.android.com/aapt";
 /// color and an alpha in `0..=1`.
 pub(crate) type ColorResolver<'a> = dyn Fn(&str) -> Result<(Color, f32)> + 'a;
 
-/// Read a `<vector>` element, the root of its own file or written inline.
-/// `color` resolves every color attribute.
-pub(crate) fn read_node(root: Node, color: &ColorResolver) -> Result<VectorDrawable> {
+/// Read a `<vector>` element, the root of its own file or written inline,
+/// drawn over bounds `aspect` times as wide as they are tall. `color`
+/// resolves every color attribute.
+pub(crate) fn read_node(root: Node, aspect: f32, color: &ColorResolver) -> Result<VectorDrawable> {
     if root.tag_name().name() != "vector" {
         return Err(Error::InvalidInput(format!(
             "expected a <vector> drawable, found <{}>",
@@ -60,11 +61,10 @@ pub(crate) fn read_node(root: Node, color: &ColorResolver) -> Result<VectorDrawa
         ));
     }
     let mut children = nodes(root, color, 0)?;
-    check_strokes(
-        &children,
-        tiny_skia::Transform::identity(),
-        viewport_width == viewport_height,
-    )?;
+    // The viewport is stretched over the bounds, evenly only when they have
+    // its aspect.
+    let even = (viewport_width / viewport_height - aspect).abs() <= 1e-4 * aspect;
+    check_strokes(&children, tiny_skia::Transform::identity(), even)?;
     let alpha = optional(root, "alpha", 1.0)?;
     if alpha != 1.0 {
         let mut group = VectorGroup::new(children);
@@ -122,30 +122,27 @@ fn nodes(parent: Node, color: &ColorResolver, depth: usize) -> Result<Vec<Vector
 }
 
 /// Refuse a stroke that is scaled more along one axis than the other: by
-/// groups, or by a viewport that is not square, which the drawable stretches
-/// over its square layer. Android strokes it at one width, the smaller
+/// groups, or by a viewport stretched over bounds of another aspect. Android strokes it at one width, the smaller
 /// viewport scale times what the groups do to area, where the renderer would
 /// stretch the stroke with the path.
 fn check_strokes(
     nodes: &[VectorNode],
     transform: tiny_skia::Transform,
-    square_viewport: bool,
+    even_viewport: bool,
 ) -> Result<()> {
     for node in nodes {
         match node {
             VectorNode::Group(group) => check_strokes(
                 &group.children,
                 transform.pre_concat(group.transform()),
-                square_viewport,
+                even_viewport,
             )?,
             VectorNode::Path(path) if path.stroke.is_some() => {
                 let x = transform.sx.hypot(transform.ky);
                 let y = transform.kx.hypot(transform.sy);
                 let skew = transform.sx * transform.kx + transform.ky * transform.sy;
                 let tolerance = 1e-3 * x.max(y);
-                if !square_viewport
-                    || (x - y).abs() > tolerance
-                    || skew.abs() > tolerance * x.max(y)
+                if !even_viewport || (x - y).abs() > tolerance || skew.abs() > tolerance * x.max(y)
                 {
                     return Err(Error::InvalidInput(
                         "a stroke is scaled more along one axis than the other, which preview \
@@ -258,17 +255,25 @@ fn gradient(node: Node, color: &ColorResolver) -> Result<Paint> {
     }
     if stops.is_empty() {
         // Without items, the gradient runs from startColor through an
-        // optional centerColor to endColor.
-        let named = [("startColor", 0.0), ("centerColor", 0.5), ("endColor", 1.0)];
-        for (name, offset) in named {
-            if let Some(value) = node.attribute((ANDROID, name)) {
-                let (rgb, alpha) = color(value)?;
-                stops.push(GradientStop {
-                    offset,
-                    color: rgb,
-                    alpha,
-                });
-            }
+        // optional centerColor to endColor; Android makes a missing end
+        // transparent.
+        let named = [
+            ("startColor", 0.0, true),
+            ("centerColor", 0.5, false),
+            ("endColor", 1.0, true),
+        ];
+        for (name, offset, end) in named {
+            let value = node.attribute((ANDROID, name));
+            let (rgb, alpha) = match value {
+                Some(value) => color(value)?,
+                None if end => (Color(0, 0, 0), 0.0),
+                None => continue,
+            };
+            stops.push(GradientStop {
+                offset,
+                color: rgb,
+                alpha,
+            });
         }
     }
     let coordinate = |name: &str| optional(node, name, 0.0);
@@ -382,7 +387,11 @@ mod tests {
     use super::*;
 
     fn read(source: &str, color: &ColorResolver) -> Result<VectorDrawable> {
-        read_node(roxmltree::Document::parse(source)?.root_element(), color)
+        read_node(
+            roxmltree::Document::parse(source)?.root_element(),
+            1.0,
+            color,
+        )
     }
 
     fn literal(text: &str) -> Result<(Color, f32)> {
@@ -466,6 +475,25 @@ mod tests {
         // the groups do, so a group that evens out the geometry of a wide
         // viewport still strokes thinner there than the renderer would.
         assert!(read(&vector(wide, r#"android:scaleX="2""#), &literal).is_err());
+    }
+
+    #[test]
+    fn a_gradient_missing_an_end_color_fades_to_transparent() {
+        let xml = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            xmlns:aapt="http://schemas.android.com/aapt"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:pathData="M0,0H24V24Z"><aapt:attr name="android:fillColor">
+            <gradient android:endX="24" android:startColor="#FF0000"/>
+            </aapt:attr></path></vector>"##;
+        let drawable = read(xml, &literal).unwrap();
+        let VectorNode::Path(path) = &drawable.children[0] else {
+            panic!("expected a path");
+        };
+        let Some(Paint::Linear(gradient)) = &path.fill else {
+            panic!("expected a linear gradient");
+        };
+        let alphas: Vec<f32> = gradient.stops.iter().map(|stop| stop.alpha).collect();
+        assert_eq!(alphas, [1.0, 0.0]);
     }
 
     #[test]

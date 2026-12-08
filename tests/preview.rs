@@ -269,7 +269,28 @@ fn refuses_references_that_leave_res_or_loop() {
         .success()
     );
     fs::remove_file(temp.path().join("a.png")).unwrap();
+    // A square vector in a left-only inset is stretched, so Android draws
+    // its stroke at a width the renderer would not.
+    write(
+        "mipmap-anydpi-v26/lopsided.xml",
+        &icon("@drawable/lopsided_inset"),
+    );
+    write(
+        "drawable/lopsided_inset.xml",
+        r#"<inset xmlns:android="http://schemas.android.com/apk/res/android"
+            android:insetLeft="20%" android:drawable="@drawable/stroked"/>"#,
+    );
+    write(
+        "drawable/stroked.xml",
+        r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:pathData="M0,0V24" android:strokeColor="#000"
+                android:strokeWidth="2"/></vector>"##,
+    );
+    write("mipmap-anydpi-v26/probe.xml", &icon("@color/../../outside"));
     for (name, expected) in [
+        ("lopsided", "stroke"),
+        ("probe", "cannot preview color"),
         ("escape", "cannot preview"),
         ("loop", "nest more than"),
         ("patch", "nine-patch"),

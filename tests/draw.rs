@@ -1069,6 +1069,68 @@ fn draw_transforms_a_clip_inside_a_mask() {
 }
 
 #[test]
+fn draw_keeps_opacity_so_strict_accepts_it() {
+    // A drawable folds opacity into each shape's alpha, which `VDT011` lists
+    // as a rewrite, and cannot fold it at all where shapes overlap. The draw
+    // target composites the group as one layer, so nothing is rewritten.
+    let source =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <g opacity="0.5"><path d="M0 0h16v16H0z" fill="#f00"/><path d="M8 8h16v16H8z" fill="#00f"/></g>
+  <path d="M0 20h4v4H0z" fill="#0f0" style="opacity: 0.25"/>
+</svg>"##;
+    let asset = vdtoolkit::convert_draw(source).unwrap();
+    assert_eq!(asset.analysis.compatibility, Compatibility::Exact);
+    assert!(
+        asset.analysis.diagnostics.is_empty(),
+        "{:?}",
+        asset.analysis.diagnostics
+    );
+    let kotlin = asset.to_draw_kotlin("Layers", None);
+    assert!(kotlin.contains("alpha = 0.5f"), "{kotlin}");
+    assert!(kotlin.contains("alpha = 0.25f"), "{kotlin}");
+
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("layers.svg");
+    fs::write(&input, source).unwrap();
+    let output = cli()
+        .args(["compose", "--draw", "--strict"])
+        .arg(&input)
+        .arg("-o")
+        .arg(directory.path().join("Layers.kt"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // What the draw target does rewrite still needs normalization.
+    let moved = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+  <g opacity="0.5" transform="translate(2 2)"><path d="M0 0h16v16H0z" fill="#f00"/></g>
+</svg>"##;
+    let asset = vdtoolkit::convert_draw(moved).unwrap();
+    assert_eq!(
+        asset.analysis.compatibility,
+        Compatibility::ExactWithNormalization
+    );
+    assert_eq!(
+        asset.analysis.diagnostics[0].message,
+        "uses constructs vdt rewrites without changing the drawing: transform"
+    );
+
+    // An `ImageVector` folds the opacity of one shape, which is a rewrite.
+    let folded = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+  <path d="M0 0h16v16H0z" fill="#f00" opacity="0.5"/>
+</svg>"##;
+    let asset = vdtoolkit::convert(folded).unwrap();
+    assert_eq!(
+        asset.analysis.diagnostics[0].message,
+        "uses constructs vdt rewrites without changing the drawing: opacity"
+    );
+}
+
+#[test]
 fn draw_judges_an_svg_as_the_drawable_target_does_until_it_can_draw_more() {
     // A dashed stroke, group opacity, a blend mode, a mask that is not one
     // opaque white shape, and a clip path that unions or clips by even-odd are

@@ -20,15 +20,18 @@ fn optimize_nodes(nodes: &mut [VectorNode]) {
                     group.isolate = true;
                 }
                 group.alpha = alpha;
-                round_all(&mut [
-                    &mut group.pivot_x,
-                    &mut group.pivot_y,
-                    &mut group.rotation,
-                    &mut group.scale_x,
-                    &mut group.scale_y,
-                    &mut group.translate_x,
-                    &mut group.translate_y,
-                ]);
+                // A scaled or rotated group's pivot, rotation, and scale keep
+                // their digits. Only an elliptical gradient's group is scaled
+                // or rotated, and the path in it is mapped back through all
+                // three: rounding the scale would move the path by its
+                // distance from the pivot times the rounding over the scale,
+                // a thousandth off a scale of a thousandth doubling it, and
+                // rounding the rotation by its distance from the pivot times
+                // the rounding. Any other group's pivot moves nothing.
+                if group.rotation == 0.0 && group.scale_x == 1.0 && group.scale_y == 1.0 {
+                    round_all(&mut [&mut group.pivot_x, &mut group.pivot_y]);
+                }
+                round_all(&mut [&mut group.translate_x, &mut group.translate_y]);
                 if let Some(mask) = &mut group.mask {
                     if let Some(region) = &mut mask.region {
                         optimize_path_data(region);
@@ -122,5 +125,7 @@ fn round_all(values: &mut [&mut f32]) {
 }
 
 fn round(value: f32) -> f32 {
-    (value * 1000.0).round() / 1000.0
+    // In f64, so a value near the top of f32's range does not overflow to
+    // infinity on its way to three decimals.
+    ((f64::from(value) * 1000.0).round() / 1000.0) as f32
 }

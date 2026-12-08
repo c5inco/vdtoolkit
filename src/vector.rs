@@ -102,8 +102,110 @@ pub(crate) struct GroupTransform {
     pub rotation: f32,
     pub scale_x: f32,
     pub scale_y: f32,
-    pub inv_transform: Transform,
 }
+
+impl GroupTransform {
+    /// Where a group's attributes put a point given inside it, worked out in
+    /// f64, as `inverse` is the other way.
+    fn forward(&self, x: f64, y: f64) -> (f64, f64) {
+        let (sin, cos) = f64::from(self.rotation).to_radians().sin_cos();
+        let [pivot_x, pivot_y, scale_x, scale_y] =
+            [self.pivot_x, self.pivot_y, self.scale_x, self.scale_y].map(f64::from);
+        let local_x = (x - pivot_x) * scale_x;
+        let local_y = (y - pivot_y) * scale_y;
+        (
+            pivot_x + local_x * cos - local_y * sin,
+            pivot_y + local_x * sin + local_y * cos,
+        )
+    }
+
+    fn inverse(&self, x: f64, y: f64) -> (f64, f64) {
+        let (sin, cos) = f64::from(self.rotation).to_radians().sin_cos();
+        let [pivot_x, pivot_y, scale_x, scale_y] =
+            [self.pivot_x, self.pivot_y, self.scale_x, self.scale_y].map(f64::from);
+        let (dx, dy) = (x - pivot_x, y - pivot_y);
+        (
+            pivot_x + (dx * cos + dy * sin) / scale_x,
+            pivot_y + (dy * cos - dx * sin) / scale_y,
+        )
+    }
+
+    /// `outside`, counter-scaled to be drawn inside this group. The inverse
+    /// is applied in f64 and only its result is narrowed: composed in f32, a
+    /// path thousands of units across came back several units off.
+    fn inside(&self, outside: &PathData) -> PathData {
+        let map = |x: f32, y: f32| {
+            let (x, y) = self.inverse(f64::from(x), f64::from(y));
+            (x as f32, y as f32)
+        };
+        PathData(
+            outside
+                .0
+                .iter()
+                .map(|command| match *command {
+                    PathCommand::Move(x, y) => {
+                        let (x, y) = map(x, y);
+                        PathCommand::Move(x, y)
+                    }
+                    PathCommand::Line(x, y) => {
+                        let (x, y) = map(x, y);
+                        PathCommand::Line(x, y)
+                    }
+                    PathCommand::Quad(x1, y1, x, y) => {
+                        let ((x1, y1), (x, y)) = (map(x1, y1), map(x, y));
+                        PathCommand::Quad(x1, y1, x, y)
+                    }
+                    PathCommand::Cubic(x1, y1, x2, y2, x, y) => {
+                        let ((x1, y1), (x2, y2), (x, y)) = (map(x1, y1), map(x2, y2), map(x, y));
+                        PathCommand::Cubic(x1, y1, x2, y2, x, y)
+                    }
+                    PathCommand::Close => PathCommand::Close,
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether `inside`, drawn in this group, lands where `outside` does to
+    /// within the rounding `optimize` applies to coordinates; it leaves the
+    /// group's scale as it is. Far from the group's pivot, the f32 numbers of
+    /// a path counter-scaled into the group are too coarse to hold its shape:
+    /// a path ten billion units away flattens to a line.
+    fn keeps(&self, inside: &PathData, outside: &PathData) -> bool {
+        // Where f32 is coarser than that rounding, a few of its steps at the
+        // path's own size on each axis, and on the other as far as the
+        // rotation mixes them: the path as drawn without the group carries
+        // as much. A path collapsed far from the pivot is off by far more.
+        let (size_x, size_y) = outside.points().fold((0.0, 0.0), |(x, y), point| {
+            (
+                f64::max(x, f64::from(point.0.abs())),
+                f64::max(y, f64::from(point.1.abs())),
+            )
+        });
+        let sin = f64::from(self.rotation).to_radians().sin().abs();
+        let tolerance =
+            |size: f64| GROUP_TOLERANCE.max(GROUP_ULPS * f64::from(f32::EPSILON) * size);
+        let (tolerance_x, tolerance_y) = (
+            tolerance(size_x + sin * size_y),
+            tolerance(size_y + sin * size_x),
+        );
+        inside
+            .points()
+            .zip(outside.points())
+            .all(|((x, y), (out_x, out_y))| {
+                let (mapped_x, mapped_y) = self.forward(f64::from(x), f64::from(y));
+                (mapped_x - f64::from(out_x)).abs() <= tolerance_x
+                    && (mapped_y - f64::from(out_y)).abs() <= tolerance_y
+            })
+    }
+}
+
+/// Largest error a path drawn inside a group may carry, in viewport units:
+/// half the step of `optimize`'s three-decimal rounding.
+const GROUP_TOLERANCE: f64 = 0.0005;
+
+/// The same, in f32 steps of the path's largest coordinate on an axis, for
+/// paths large enough that one step exceeds `GROUP_TOLERANCE`.
+const GROUP_ULPS: f64 = 4.0;
 
 #[derive(Clone, Debug)]
 pub struct VectorPath {
@@ -237,7 +339,7 @@ pub enum PathCommand {
     Close,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Color(pub u8, pub u8, pub u8);
 
 /// Fill or stroke paint.
@@ -596,18 +698,12 @@ impl Lowering<'_> {
                         lower_paint(
                             fill.paint(),
                             transform,
+                            Some(&data),
                             self.options,
                             self.compatibility,
                             self.diagnostics,
                         )
                         .map(|(paint, alpha, group_transform)| {
-                            if group_transform.is_some() {
-                                require_normalization(
-                                    self.compatibility,
-                                    self.diagnostics,
-                                    "elliptical radial gradient",
-                                );
-                            }
                             (
                                 paint,
                                 fill.opacity().get() * inherited_alpha * alpha,
@@ -651,9 +747,12 @@ impl Lowering<'_> {
                             "Convert the dashed stroke to filled outlines.",
                         );
                     }
+                    // No path is given to judge an elliptical gradient
+                    // against: a stroke cannot hold its group either way.
                     lower_paint(
                         stroke.paint(),
                         transform,
+                        None,
                         self.options,
                         self.compatibility,
                         self.diagnostics,
@@ -757,13 +856,20 @@ impl Lowering<'_> {
                         None => (None, 1.0, 0.0, LineCap::Butt, LineJoin::Miter, 4.0, None),
                     };
                     if let Some(gt) = group_transform {
+                        let counter_scaled = gt.inside(&data);
+                        // The group is a rewrite only once the path drawn in
+                        // it is known to land where the SVG draws it.
+                        if gt.keeps(&counter_scaled, &data) {
+                            require_normalization(
+                                self.compatibility,
+                                self.diagnostics,
+                                "elliptical radial gradient",
+                            );
+                        } else {
+                            gradient_out_of_range(self.compatibility, self.diagnostics);
+                        }
                         let filled_path = VectorPath {
-                            path_data: transformed_path_with(
-                                path,
-                                gt.inv_transform
-                                    .pre_concat(base)
-                                    .pre_concat(path.abs_transform()),
-                            ),
+                            path_data: counter_scaled,
                             fill,
                             fill_alpha,
                             fill_rule,
@@ -1239,7 +1345,14 @@ fn opaque_mask_shapes(
     Some(clips)
 }
 
-fn lower_mask(mask: &usvg::Mask, target_transform: Transform) -> Option<Vec<PathData>> {
+/// Whether a drawable can hold every mask the drawing uses, each as a clip.
+pub(crate) fn masks_lower(tree: &usvg::Tree) -> bool {
+    tree.masks().iter().all(|mask| mask_shape(mask).is_some())
+}
+
+/// The shape a mask is, when a drawable can clip with it instead: a luminance
+/// mask of one opaque white shape filled by the nonzero rule.
+fn mask_shape(mask: &usvg::Mask) -> Option<&usvg::Path> {
     if mask.mask().is_some() || mask.kind() != usvg::MaskType::Luminance {
         return None;
     }
@@ -1257,7 +1370,11 @@ fn lower_mask(mask: &usvg::Mask, target_transform: Transform) -> Option<Vec<Path
     {
         return None;
     }
+    Some(path)
+}
 
+fn lower_mask(mask: &usvg::Mask, target_transform: Transform) -> Option<Vec<PathData>> {
+    let path = mask_shape(mask)?;
     let rect = mask.rect();
     let region = transformed_rect(
         rect.left(),
@@ -1332,12 +1449,15 @@ fn contains_fill_and_stroke(group: &usvg::Group) -> bool {
 }
 
 /// Lower an SVG paint for a path whose geometry is mapped by `transform`.
+/// `geometry` is that path as mapped, for a fill, which an elliptical
+/// gradient is checked against; a stroke passes none.
 ///
 /// Returns the paint, an alpha multiplier the paint contributes to the path,
 /// and an optional group transform required for elliptical radial gradients.
 fn lower_paint(
     paint: &usvg::Paint,
     transform: Transform,
+    geometry: Option<&PathData>,
     options: &mut LowerOptions,
     compatibility: &mut Compatibility,
     diagnostics: &mut Vec<Diagnostic>,
@@ -1377,6 +1497,7 @@ fn lower_paint(
         usvg::Paint::RadialGradient(gradient) => lower_radial_gradient(
             gradient,
             transform,
+            geometry,
             options.allow_approximate,
             options.target == Target::Draw,
             compatibility,
@@ -1420,14 +1541,27 @@ fn lower_linear_gradient(
     if stops.len() < 2 {
         return solid_from_last_stop(&stops);
     }
-    let dx = gradient.x2() - gradient.x1();
-    let dy = gradient.y2() - gradient.y1();
+    // The geometry is worked out in f64 and only its result is narrowed. A
+    // product of f32 coordinates and scales can leave f32's range, or cancel
+    // inside it, on the way to an axis that fits.
+    let dx = f64::from(gradient.x2()) - f64::from(gradient.x1());
+    let dy = f64::from(gradient.y2()) - f64::from(gradient.y1());
     let length_squared = dx * dx + dy * dy;
     if length_squared == 0.0 {
         // SVG paints a zero-length linear gradient with its last stop.
         return solid_from_last_stop(&stops);
     }
-    let Some(inverse) = transform.invert() else {
+    let [sx, ky, kx, sy, tx, ty] = [
+        transform.sx,
+        transform.ky,
+        transform.kx,
+        transform.sy,
+        transform.tx,
+        transform.ty,
+    ]
+    .map(f64::from);
+    let determinant = sx * sy - kx * ky;
+    if determinant == 0.0 {
         unsupported(
             compatibility,
             diagnostics,
@@ -1436,36 +1570,45 @@ fn lower_linear_gradient(
             "Fix the gradient transform; a zero scale collapses the gradient.",
         );
         return None;
-    };
-    if !transform.is_identity() {
-        require_normalization(compatibility, diagnostics, "transformed gradient");
     }
-    let direction_x = (inverse.sx * dx + inverse.ky * dy) / length_squared;
-    let direction_y = (inverse.kx * dx + inverse.sy * dy) / length_squared;
-    let direction_squared = direction_x * direction_x + direction_y * direction_y;
-    let start = mapped(transform, Point::from_xy(gradient.x1(), gradient.y1()));
-    let mut axis_x = direction_x / direction_squared;
-    let mut axis_y = direction_y / direction_squared;
+    // The inverse transpose of the transform applied to the gradient vector,
+    // times the determinant, which the axis below divides back out.
+    let across_x = sy * dx - ky * dy;
+    let across_y = sx * dy - kx * dx;
+    let scale = determinant * length_squared / (across_x * across_x + across_y * across_y);
+    let mut axis_x = across_x * scale;
+    let mut axis_y = across_y * scale;
     let length = axis_x.hypot(axis_y);
-    if !length.is_finite() || length == 0.0 {
-        // The transform is numerically singular for this axis; nothing better
-        // than the last stop can be expressed.
-        return solid_from_last_stop(&stops);
-    }
-    if length < MINIMUM_AXIS {
+    let minimum = f64::from(MINIMUM_AXIS);
+    if length < minimum {
         // A nonzero axis shorter than the writer can express is still a hard
         // edge between the first and last stop colors. Lengthen it along its
         // own direction to the shortest distinctly serializable axis rather
         // than collapse it; the edge moves by less than a millionth of a unit.
-        axis_x *= MINIMUM_AXIS / length;
-        axis_y *= MINIMUM_AXIS / length;
+        axis_x *= minimum / length;
+        axis_y *= minimum / length;
     }
-    let end_x = start.x + axis_x;
-    let end_y = start.y + axis_y;
+    let x1 = f64::from(gradient.x1());
+    let y1 = f64::from(gradient.y1());
+    let start_x = sx * x1 + kx * y1 + tx;
+    let start_y = ky * x1 + sy * y1 + ty;
+    let [start_x, start_y, end_x, end_y] =
+        [start_x, start_y, start_x + axis_x, start_y + axis_y].map(|value| value as f32);
+    let expressible = [start_x, start_y, end_x, end_y]
+        .into_iter()
+        .all(f32::is_finite)
+        && (start_x, start_y) != (end_x, end_y);
+    if !expressible {
+        gradient_out_of_range(compatibility, diagnostics);
+        return None;
+    }
+    if !transform.is_identity() {
+        require_normalization(compatibility, diagnostics, "transformed gradient");
+    }
     Some((
         Paint::Linear(LinearGradient {
-            start_x: start.x,
-            start_y: start.y,
+            start_x,
+            start_y,
             end_x,
             end_y,
             stops,
@@ -1484,8 +1627,9 @@ pub const MINIMUM_EXTENT: f32 = 0.000_001;
 /// writer unit even on a diagonal.
 const MINIMUM_AXIS: f32 = 2.0 * MINIMUM_EXTENT;
 
-/// Smallest group scale that survives `optimize`'s three-decimal rounding as
-/// nonzero. A group scaled to zero draws nothing at all.
+/// Smallest scale an elliptical gradient's group takes. The writer keeps six
+/// decimals, so a smaller scale would be written a thousandth or more off, an
+/// error the path counter-scaled into the group would carry.
 const MINIMUM_GROUP_SCALE: f32 = 0.001;
 
 /// Whether a path-level number survives XML serialization as nonzero. Path
@@ -1504,6 +1648,7 @@ pub(crate) fn serializes_nonzero(value: f32) -> bool {
 fn lower_radial_gradient(
     gradient: &usvg::RadialGradient,
     transform: Transform,
+    geometry: Option<&PathData>,
     allow_approximate: bool,
     direct: bool,
     compatibility: &mut Compatibility,
@@ -1547,12 +1692,16 @@ fn lower_radial_gradient(
         }
     }
     if let Some(scale) = similarity_scale(transform) {
-        if !transform.is_identity() {
-            require_normalization(compatibility, diagnostics, "transformed gradient");
-        }
         let center = mapped(transform, Point::from_xy(gradient.cx(), gradient.cy()));
         // Android requires a strictly positive radius; keep it representable.
         let radius = (radius * scale).max(MINIMUM_EXTENT);
+        if ![center.x, center.y, radius].into_iter().all(f32::is_finite) {
+            gradient_out_of_range(compatibility, diagnostics);
+            return None;
+        }
+        if !transform.is_identity() {
+            require_normalization(compatibility, diagnostics, "transformed gradient");
+        }
         return Some((
             Paint::Radial(RadialGradient {
                 center_x: center.x,
@@ -1571,62 +1720,140 @@ fn lower_radial_gradient(
     // records the normalization.
 
     let center = mapped(transform, Point::from_xy(gradient.cx(), gradient.cy()));
-    let sx = transform.sx;
-    let ky = transform.ky;
-    let kx = transform.kx;
-    let sy = transform.sy;
+    // Worked out in f64, like a linear gradient's axis: the squares below
+    // leave f32's precision long before the radii they lead to do.
+    let [sx, ky, kx, sy] = [transform.sx, transform.ky, transform.kx, transform.sy].map(f64::from);
 
     let e = sx * sx + kx * kx;
     let f = sx * ky + kx * sy;
     let g = ky * ky + sy * sy;
 
-    let delta = ((e - g) * (e - g) + 4.0 * f * f).sqrt();
-    let lambda1 = 0.5 * (e + g + delta);
-    let lambda2 = (0.5 * (e + g - delta)).max(0.0);
-
-    let sigma1 = lambda1.sqrt();
-    let sigma2 = lambda2.sqrt();
-
-    let a = (radius * sigma1).max(MINIMUM_EXTENT);
-    let b = (radius * sigma2).max(MINIMUM_EXTENT);
-
-    // When the ellipse cannot be drawn as a gradient, whatever paints it, a
-    // fill or a stroke, draws the last stop, which `--strict` must not accept
-    // as exact.
-    let mut fallback = || {
-        require_normalization(compatibility, diagnostics, "elliptical radial gradient");
-        solid_from_last_stop(&stops).map(|(p, a)| (p, a, None))
+    let delta = (e - g).hypot(2.0 * f);
+    let sigma1 = (0.5 * (e + g + delta)).sqrt();
+    // The smaller eigenvalue is `e + g - delta`, which cancels to nothing in
+    // an ellipse elongated enough. The two singular values multiply to the
+    // determinant, which does not cancel.
+    let sigma2 = if sigma1 > 0.0 {
+        (sx * sy - kx * ky).abs() / sigma1
+    } else {
+        0.0
     };
+
+    let radius = f64::from(radius);
+    let a = ((radius * sigma1) as f32).max(MINIMUM_EXTENT);
+    let b = ((radius * sigma2) as f32).max(MINIMUM_EXTENT);
+    if ![center.x, center.y, a, b].into_iter().all(f32::is_finite) {
+        gradient_out_of_range(compatibility, diagnostics);
+        return None;
+    }
+
     if a <= MINIMUM_EXTENT || b <= MINIMUM_EXTENT {
-        return fallback();
+        // An ellipse thinner than the writer can express covers nothing, so
+        // whatever paints it, a fill or a stroke, draws the last stop, which
+        // `--strict` must not accept as exact.
+        require_normalization(compatibility, diagnostics, "elliptical radial gradient");
+        return solid_from_last_stop(&stops).map(|(p, a)| (p, a, None));
     }
 
     let theta = 0.5 * (2.0 * f).atan2(e - g);
-    let rotation_deg = theta.to_degrees();
+    // Taken as the writer writes it, like the scale below: the path is
+    // mapped back through this rotation, and a rotation off by a millionth of
+    // a degree moves a path two million units from the pivot by three
+    // hundredths of a unit.
+    let rotation_deg = as_written(theta.to_degrees() as f32);
 
-    // `optimize` rounds group attributes to three decimals, so a ratio below
-    // MINIMUM_GROUP_SCALE would round to zero, collapsing the group and
-    // erasing the drawable.
+    // The path is counter-scaled by the inverse of the group's scale, so any
+    // error in the scale as written is multiplied by the path's distance from
+    // the pivot over the scale. The scale is therefore taken as the writer
+    // writes it, at six decimals and at least MINIMUM_GROUP_SCALE, and the
+    // path is counter-scaled by exactly that.
     //
-    // Clamping the scale alone would stretch the ellipse's short axis, which
-    // is the axis all visible banding runs along. Deriving the radius from the
-    // clamped scale keeps that short axis exactly `b` and instead shortens the
-    // long axis, which at these eccentricities already extends far beyond the
-    // viewport.
-    let (scale_y, radius) = if b / a < MINIMUM_GROUP_SCALE {
-        (MINIMUM_GROUP_SCALE, b / MINIMUM_GROUP_SCALE)
-    } else {
-        ((b / a).min(1.0), a)
-    };
-
-    let group_transform = Transform::from_translate(center.x, center.y)
-        .pre_rotate(rotation_deg)
-        .pre_scale(1.0, scale_y)
-        .pre_translate(-center.x, -center.y);
-
-    let Some(inv_transform) = group_transform.invert() else {
-        return fallback();
-    };
+    // Rounding or clamping the scale alone would stretch the ellipse's short
+    // axis, which is the axis all visible banding runs along. Deriving the
+    // radius from the written scale keeps that short axis exactly `b` and
+    // instead changes the long axis, from `a` to `radius`. Rounding alone
+    // changes it by at most the writer's precision, as any written number
+    // is. Clamped past 1000:1, the long axis is shortened outright: at a
+    // distance `u` along it, that moves the gradient by at most
+    // `u * |1/radius - 1/a|` of its range, which must not visibly change what
+    // the path paints. A stroke cannot hold the group at all, and its caller
+    // reports that instead.
+    let scale_y = as_written((b / a).clamp(MINIMUM_GROUP_SCALE, 1.0));
+    let radius = (f64::from(b) / f64::from(scale_y)) as f32;
+    if !radius.is_finite() {
+        gradient_out_of_range(compatibility, diagnostics);
+        return None;
+    }
+    let tile_mode = tile_mode(gradient.spread_method());
+    if let Some(geometry) = geometry.filter(|_| b / a < MINIMUM_GROUP_SCALE) {
+        let (sin, cos) = theta.sin_cos();
+        let mut reach = geometry
+            .points()
+            .map(|(x, y)| {
+                ((f64::from(x) - f64::from(center.x)) * cos
+                    + (f64::from(y) - f64::from(center.y)) * sin)
+                    .abs()
+            })
+            .fold(0.0, f64::max);
+        if tile_mode == TileMode::Clamp {
+            // Beyond both long axes, both ellipses paint the last stop.
+            reach = reach.min(f64::from(a.max(radius)));
+        }
+        let [long, short, written] = [a, b, radius].map(f64::from);
+        let shift = reach * (1.0 / written - 1.0 / long).abs();
+        // How far apart the SVG's ellipse at offset `o` and the drawable's
+        // land over the path, in viewport units: at most the gap between
+        // their tips, and where both reach past the path, at most the gap
+        // between them over its far end, which narrows as `o` grows.
+        let reaches_past = reach / long.min(written);
+        let tips = |o: f64| o * (long - written).abs();
+        let across = |o: f64| {
+            let height = |axis: f64| (o * o - (reach / axis).powi(2)).max(0.0).sqrt();
+            short * (height(long) - height(written)).abs()
+        };
+        let moved = |start: f64, end: f64| {
+            let short_of_the_path = if start < reaches_past {
+                tips(end.min(reaches_past))
+            } else {
+                0.0
+            };
+            let past_the_path = if end >= reaches_past {
+                tips(end).min(across(start.max(reaches_past)))
+            } else {
+                0.0
+            };
+            short_of_the_path.max(past_the_path)
+        };
+        // A colour change is kept if its colours stay within an 8-bit step
+        // of where the SVG paints them, or if the change itself moves by
+        // less than a path drawn in the group may. Repeated, every offset
+        // recurs further out than this measures, so only the colour step
+        // applies, and a hard stop is held to the step of a ramp over the
+        // whole range.
+        let visible = stops
+            .windows(2)
+            .filter(|pair| (pair[0].color, pair[0].alpha) != (pair[1].color, pair[1].alpha))
+            .any(|pair| {
+                let [start, end] = [pair[0].offset, pair[1].offset].map(f64::from);
+                if tile_mode == TileMode::Clamp {
+                    shift > (end - start) / 256.0 && moved(start, end) > GROUP_TOLERANCE
+                } else if end - start < f64::from(MINIMUM_EXTENT) {
+                    shift > 1.0 / 256.0
+                } else {
+                    shift > (end - start) / 256.0
+                }
+            });
+        if visible {
+            unsupported(
+                compatibility,
+                diagnostics,
+                DiagnosticCode::UnsupportedGradient,
+                "radial gradient is too elongated to draw across the path it paints",
+                "Make the ellipse at most 1000 times longer than it is wide, or move its centre onto the path.",
+            );
+            return None;
+        }
+    }
 
     Some((
         Paint::Radial(RadialGradient {
@@ -1634,7 +1861,7 @@ fn lower_radial_gradient(
             center_y: center.y,
             radius,
             stops,
-            tile_mode: tile_mode(gradient.spread_method()),
+            tile_mode,
         }),
         1.0,
         Some(GroupTransform {
@@ -1643,9 +1870,21 @@ fn lower_radial_gradient(
             rotation: rotation_deg,
             scale_x: 1.0,
             scale_y,
-            inv_transform,
         }),
     ))
+}
+
+/// Reject a gradient whose lowered geometry does not fit the f32 numbers a
+/// drawable is written in. Painting it with one stop instead would be a guess:
+/// what such a gradient shows across the artwork can be any of its colors.
+fn gradient_out_of_range(compatibility: &mut Compatibility, diagnostics: &mut Vec<Diagnostic>) {
+    unsupported(
+        compatibility,
+        diagnostics,
+        DiagnosticCode::UnsupportedGradient,
+        "gradient geometry is too large or too far from the artwork to express",
+        "Bring the gradient's coordinates and its gradientTransform into the artwork's own scale.",
+    );
 }
 
 /// Android gradients need at least two colors; a gradient with fewer stops is
@@ -1665,6 +1904,12 @@ fn gradient_stops(stops: &[usvg::Stop]) -> Vec<GradientStop> {
             alpha: stop.opacity().get(),
         })
         .collect()
+}
+
+/// `value` as the writer writes it, at six decimals, and Android reads it
+/// back.
+fn as_written(value: f32) -> f32 {
+    ((f64::from(value) * 1_000_000.0).round_ties_even() / 1_000_000.0) as f32
 }
 
 fn tile_mode(spread: usvg::SpreadMethod) -> TileMode {
@@ -1889,6 +2134,19 @@ fn clamp_bounds(bounds: Bounds, width: f32, height: f32) -> Option<Bounds> {
     })
 }
 
+impl PathData {
+    /// Every point the commands name, control points included, so the points
+    /// bound the shape they draw.
+    fn points(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        self.0.iter().flat_map(|command| match *command {
+            PathCommand::Move(x, y) | PathCommand::Line(x, y) => vec![(x, y)],
+            PathCommand::Quad(x1, y1, x, y) => vec![(x1, y1), (x, y)],
+            PathCommand::Cubic(x1, y1, x2, y2, x, y) => vec![(x1, y1), (x2, y2), (x, y)],
+            PathCommand::Close => Vec::new(),
+        })
+    }
+}
+
 fn transformed_path_with(path: &usvg::Path, transform: Transform) -> PathData {
     PathData(
         path.data()
@@ -1956,9 +2214,12 @@ fn unsupported(
     suggestion: &str,
 ) {
     compatibility.worsen(Compatibility::Unsupported);
+    // A warning with the same code, such as an approximated focal point,
+    // does not explain why the file is rejected, so it does not stand in for
+    // the error.
     if !diagnostics
         .iter()
-        .any(|item| item.code.as_str() == code.as_str())
+        .any(|item| item.code.as_str() == code.as_str() && matches!(item.severity, Severity::Error))
     {
         diagnostics.push(Diagnostic {
             code,

@@ -152,6 +152,52 @@ Both states are kept in `docs/images/`: `elliptical-collapse-before.png` shows
 the optimized panel empty, and `elliptical-collapse-fixed.png` shows the two
 panels banding identically.
 
+## Gradients beyond f32 precision
+
+Added 2026-12-07. Two gradients whose geometry f32 arithmetic could not work
+out used to be painted with their last stop, and are now lowered in f64.
+`elliptical_thin.svg` is a 10000:1 ellipse four units tall. It lowers to a
+`<group>` with `scaleY="0.001"` around a path that runs from y = -11988 to
+y = 12012, filled by a radial gradient of radius 4000.
+`long_linear_gradient.svg` has an axis 1e25 long and lowers to
+`endX="10000000714945030854279168"`. Both numbers are at the edge of what a
+drawable holds, so `GradientPrecisionTest` renders each fixture as converted
+and as optimized. The ellipse must show its inner band on rows 100 to 140,
+from one side of the canvas to the other, with the outer band above and below.
+Every pixel of the linear gradient must be its first stop.
+
+This replaces the upper bound given in the section above: an ellipse beyond
+roughly 4090:1 no longer falls back to a solid color.
+
+Run on an API 36 emulator against the drawables the previous lowering wrote,
+both tests fail: every pixel is the last stop, `#C52A54`.
+
+Verified on connected devices:
+
+| Device | API | Result |
+| --- | ---: | --- |
+| Pixel 4 XL | 33 | 20/20 tests passed |
+| sdk_gphone64_arm64 emulator | 36 | 20/20 tests passed |
+| Pixel 7 | 37 | 20/20 tests passed |
+| Pixel 10 Pro | 37 | 17/17 tests passed |
+| sdk_gwear_arm64 emulator | 36 | 17/17 tests passed |
+
+The Pixel 10 Pro was locked and the Wear emulator has no phone launcher, so
+the three tests that drive the launcher, the notification shade, and the
+display were left out there. The other seventeen render to a bitmap.
+
+The fixture's short axis was then widened from one unit to four, which keeps
+the f32 cancellation and keeps the shortened long axis invisible on this
+canvas. `GradientPrecisionTest` and the other bitmap tests, 11 in all, passed
+again on the API 36 emulator and the Pixel 7.
+
+`elliptical_fine_scale.svg` draws the same band on a 714:1 ellipse, whose
+group scale is `0.0014`. `optimize` used to round that to `0.001` and leave
+the path inside the group as it was, which shrank the painted square to its
+middle 70% and left the top and bottom edges blank. It now keeps the group's
+scale, and `GradientPrecisionTest` checks both spellings with the band
+assertions above. All 21 tests passed on the API 36 emulator and the Pixel 7.
+
 ## Compose renderer
 
 The `compose/` module renders the same generated drawables through Jetpack
@@ -183,6 +229,26 @@ divergence from the platform renderer, recorded in `docs/research.md`.
 Pixels are read from an offscreen bitmap drawn with `CanvasDrawScope` at
 density 1. Compose's `captureToImage` was tried first and fails below API 26,
 where it calls a `PixelCopy.request` overload that does not exist yet.
+
+Verified on 2026-12-07 with Compose BOM 2026.01.01, after adding
+`thinEllipseKeepsItsBand` and `longLinearGradientPaintsItsFirstStop` for the
+two fixtures above:
+
+| Device | API | Result |
+| --- | ---: | --- |
+| Pixel 4 XL | 33 | 23/25 passed |
+| sdk_gphone64_arm64 emulator | 36 | 23/25 passed |
+| Pixel 7 | 37 | 23/25 passed |
+| sdk_gwear_arm64 emulator | 36 | 23/25 passed |
+
+The two failures on every device are the ones described above. The count is
+both test classes together: ten in `ComposeRendererTest` and fifteen in
+`DrawTargetRendererTest`.
+
+The module pins `espresso-core` to 3.7.0. The 3.5.0 that `ui-test-junit4`
+brings calls `InputManager.getInstance`, which API 36 removed: without the pin
+all 25 tests error on the API 36 emulator and on the Pixel 7 before drawing
+anything, with `NoSuchMethodException`, while API 33 runs them.
 
 ### Draw target
 

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+  <!--
+    The axis runs from 0 to 1e25, so the canvas sees only the first stop.
+    Squaring that length leaves the range of f32, which used to paint the
+    last stop instead. The lowering now writes the axis as it is, and this
+    checks that Android draws a gradient with an end point that far away.
+  -->
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1e16" y2="0"
+      gradientTransform="scale(1e9)">
+      <stop offset="0" stop-color="#159A55"/>
+      <stop offset="1" stop-color="#C52A54"/>
+    </linearGradient>
+  </defs>
+  <path d="M0 0H24V24H0Z" fill="url(#g)"/>
+</svg>

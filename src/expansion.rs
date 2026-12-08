@@ -34,7 +34,7 @@ use crate::error::{Error, Result};
 /// the most any adds is 1,413.
 const MAX_EXPANSION_COST: u64 = 250_000;
 
-const SVG_NS: &str = "http://www.w3.org/2000/svg";
+pub(crate) const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 

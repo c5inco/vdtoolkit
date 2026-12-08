@@ -29,13 +29,19 @@ shadow changes the look: tell the user.
 Error, or a warning with `--allow-approximate`. A gradient VectorDrawable
 cannot draw exactly: most often a radial gradient whose focal point (`fx`,
 `fy`, `fr`) is not its centre, since VectorDrawable radial gradients are
-always centered. Also a gradient transform with zero scale, or an elliptical
-(skewed or unevenly scaled) radial gradient on a stroke.
+always centered. Also a gradient transform with zero scale, an elliptical
+(skewed or unevenly scaled) radial gradient on a stroke, or a gradient whose
+coordinates, once transformed, are too large or too far from the artwork to
+write as numbers, such as a radius of `1e38`, or an ellipse more than 1000
+times longer than it is wide that a drawable can draw only shortened, where
+the shortening would show.
 
 For a focal point, `--allow-approximate` centers it, reports `approximate`
 compatibility, and converts; the highlight moves, so tell the user. Or remove
 `fx`/`fy`/`fr` in the SVG. For a transform or a stroke, fix it in the design
-tool, for example by making the stroke gradient circular.
+tool, for example by making the stroke gradient circular. For coordinates out
+of range, bring the gradient and its `gradientTransform` into the artwork's own
+scale.
 
 ## VDT004: needs a newer API level
 
@@ -101,9 +107,12 @@ the message lists the ones this file uses: elements and attributes such as
 `transform`, and `opacity`, wherever they appear, unused `<defs>` included;
 missing `width` and `height` on a root `<svg>` that has a viewBox; and a
 transformed linear or radial gradient, or an elliptical radial gradient, on a
-painted path. On its own it makes `compatibility` `exact_with_normalization`,
-which converts; the file can still carry errors that block conversion, and
-`compatibility` says whether it does.
+painted path. `compose --draw` keeps opacity and masks instead of rewriting
+them, so it lists neither. Elements in another XML namespace, such as an
+editor's metadata, are not SVG and are not listed, and neither is anything
+inside them. On its own it makes
+`compatibility` `exact_with_normalization`, which converts; the file can still
+carry errors that block conversion, and `compatibility` says whether it does.
 
 Only `--strict` rejects it, so text output shows it only when it is why
 `--strict` rejects the file, and there it says what to rewrite. JSON output

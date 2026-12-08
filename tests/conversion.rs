@@ -875,6 +875,126 @@ fn lowers_opaque_white_masks_to_scoped_clips() {
     let path = xml.find("M4,5 L24,5 L24,25 L4,25 Z").unwrap();
     assert!(region < mask && mask < path);
     assert_eq!(asset.analysis.minimum_api, Some(24));
+    assert_eq!(
+        normalized(&asset.analysis),
+        Some("<mask>, <rect>, transform")
+    );
+}
+
+/// The constructs `VDT011` lists, or `None` when the analysis has no `VDT011`.
+fn normalized(analysis: &vdtoolkit::Analysis) -> Option<&str> {
+    analysis
+        .diagnostics
+        .iter()
+        .find(|diagnostic| matches!(diagnostic.code, DiagnosticCode::NormalizationRequired))
+        .map(|diagnostic| {
+            diagnostic
+                .message
+                .strip_prefix("uses constructs vdt rewrites without changing the drawing: ")
+                .expect("the VDT011 message keeps its lead-in")
+        })
+}
+
+#[test]
+fn a_nested_svg_with_a_size_is_normalized() {
+    // The nested viewport is drawn at (4, 4) and scaled by two, inside a clip.
+    let source =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <svg x="4" y="4" width="8" height="8" viewBox="0 0 4 4"><path d="M0 0h4v4H0z" fill="#f00"/></svg>
+</svg>"##;
+    let asset = vdtoolkit::convert(source).unwrap();
+    assert!(
+        asset
+            .to_xml()
+            .contains("android:pathData=\"M4,4 L12,4 L12,12 L4,12 Z\""),
+        "{}",
+        asset.to_xml()
+    );
+    assert_eq!(
+        asset.analysis.compatibility,
+        Compatibility::ExactWithNormalization
+    );
+    assert_eq!(normalized(&asset.analysis), Some("nested <svg>"));
+    let location = asset.analysis.diagnostics[0].location.as_ref().unwrap();
+    assert_eq!(
+        (location.element.as_str(), location.line, location.column),
+        ("svg", 2, 3)
+    );
+    // The draw target places and scales it the same way.
+    let drawn = vdtoolkit::convert_draw(source).unwrap();
+    assert_eq!(normalized(&drawn.analysis), Some("nested <svg>"));
+}
+
+#[test]
+fn elements_in_a_foreign_namespace_are_not_svg_elements() {
+    // Editors keep their own data in the file: Illustrator's XMP thumbnail is
+    // an `<xmpGImg:image>`, and Inkscape's grid carries an `opacity`. The
+    // parser reads none of it, so none of it is an image, text, or a rewrite.
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:c="http://example.com/custom"
+    xmlns:xmpGImg="http://ns.adobe.com/xap/1.0/g/img/" width="24" height="24">
+  <metadata><c:rect/><xmpGImg:image>/9j/4AAQSkZJRg</xmpGImg:image><c:text>note</c:text></metadata>
+  <c:grid opacity="0.5" transform="scale(2)" filter="url(#f)"><c:mask/><c:animate/></c:grid>
+  <path d="M0 0h24v24H0z" fill="#f00"/>
+</svg>"##;
+    let analysis = vdtoolkit::analyze(source).unwrap();
+    assert_eq!(analysis.compatibility, Compatibility::Exact);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+
+    // The SVG namespace under a prefix is still SVG.
+    let prefixed = br##"<s:svg xmlns:s="http://www.w3.org/2000/svg" width="24" height="24">
+  <s:rect width="24" height="24" fill="#f00"/>
+</s:svg>"##;
+    let analysis = vdtoolkit::analyze(prefixed).unwrap();
+    assert_eq!(normalized(&analysis), Some("<rect>"));
+
+    // The parser applies a stylesheet whatever namespace its element is in,
+    // so one in a foreign namespace is still rewritten into the paths.
+    let styled = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:c="http://example.com/custom" width="24" height="24">
+  <c:style>path { fill: #00f }</c:style>
+  <path d="M0 0h24v24H0z" fill="#f00"/>
+</svg>"##;
+    let asset = vdtoolkit::convert(styled).unwrap();
+    assert!(asset.to_xml().contains(r##"android:fillColor="#0000FF""##));
+    assert_eq!(normalized(&asset.analysis), Some("<style>"));
+
+    // It reads only CSS, so another stylesheet is not rewritten either, and
+    // like any foreign element it hides what it holds.
+    let data = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:c="http://example.com/custom" width="24" height="24">
+  <c:style type="application/json">{}<rect width="4" height="4"/></c:style>
+  <path d="M0 0h24v24H0z" fill="#f00"/>
+</svg>"##;
+    assert_eq!(normalized(&vdtoolkit::analyze(data).unwrap()), None);
+
+    // The parser skips everything inside a foreign element too, and reads
+    // on after it, so an SVG element there is listed nowhere.
+    let wrapped = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:c="http://example.com/custom" width="24" height="24">
+  <c:wrap><rect width="24" height="24" fill="#00f" transform="scale(2)"/></c:wrap>
+  <circle cx="12" cy="12" r="4" fill="#f00"/>
+</svg>"##;
+    let asset = vdtoolkit::convert(wrapped).unwrap();
+    assert_eq!(asset.to_xml().matches("<path").count(), 1);
+    assert_eq!(normalized(&asset.analysis), Some("<circle>"));
+
+    // But a `<use>` draws an element wherever it is, so what cannot be
+    // converted there is still reported.
+    let used = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:c="http://example.com/custom" width="24" height="24">
+  <c:wrap><text id="t">Hi</text></c:wrap>
+  <use href="#t"/>
+</svg>"##;
+    let analysis = vdtoolkit::analyze(used).unwrap();
+    assert_eq!(analysis.compatibility, Compatibility::Unsupported);
+    assert!(
+        analysis
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic.code, DiagnosticCode::TextNotOutlined)),
+        "{:?}",
+        analysis.diagnostics
+    );
 }
 
 #[test]
@@ -908,6 +1028,16 @@ fn rejects_masks_that_are_not_hard_white_geometry() {
             .diagnostics
             .iter()
             .any(|diagnostic| matches!(diagnostic.code, DiagnosticCode::UnsupportedMask)));
+        // A mask that is rejected is not rewritten, so `VDT011` does not list
+        // it. The even-odd mask is the one the source alone looks fine for.
+        assert!(
+            !analysis
+                .diagnostics
+                .iter()
+                .any(|diagnostic| matches!(diagnostic.code, DiagnosticCode::NormalizationRequired)),
+            "{:?}",
+            analysis.diagnostics
+        );
     }
 }
 
@@ -1464,10 +1594,10 @@ fn rejects_radial_gradients_android_cannot_draw() {
 
 #[test]
 fn extreme_ellipses_survive_optimize_instead_of_collapsing_the_group() {
-    // `optimize` rounds group attributes to three decimals. A ratio near
-    // 2500:1 puts scaleY at about 0.0004, which rounds to zero and collapses
-    // the group, erasing the drawable. Verified on Android: before the clamp
-    // the optimized drawable painted 0 of 57600 pixels.
+    // `optimize` used to round group attributes to three decimals. A ratio
+    // near 2500:1 puts scaleY at about 0.0004, which rounded to zero and
+    // collapsed the group, erasing the drawable. Verified on Android: before
+    // the clamp the optimized drawable painted 0 of 57600 pixels.
     //
     // `cx` is pre-divided by the transform's scale so the ellipse lands on the
     // canvas, and the two hard stops make the banding assertable. The inner
@@ -1998,6 +2128,438 @@ fn gradient_degeneracy_is_judged_after_the_gradient_transform() {
         "axis ends must serialize distinctly:\n{xml}"
     );
     assert!((attribute(&xml, "endX") - 5.0).abs() < 0.00001);
+}
+
+#[test]
+fn gradients_f32_cannot_decompose_are_lowered_in_f64_instead_of_painting_one_stop() {
+    // The axis runs from 0 to 1e25, so the artwork sees only its first stop.
+    // Squaring that length leaves f32's range, which used to paint the last.
+    let linear = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+        <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1e16" y2="0"
+            gradientTransform="scale(1e9)"><stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs>
+        <path d="M0 0H24V24H0Z" fill="url(#g)"/>
+    </svg>"##;
+    let asset = vdtoolkit::convert(linear).unwrap();
+    let xml = asset.to_xml();
+    assert!(xml.contains("aapt"), "must stay a gradient:\n{xml}");
+    assert_eq!(attribute(&xml, "startX"), 0.0);
+    assert!(
+        (attribute(&xml, "endX") / 1.0e25 - 1.0).abs() < 1.0e-6,
+        "{xml}"
+    );
+    assert_eq!(normalized(&asset.analysis), Some("transformed gradient"));
+    let rgba = asset.render_rgba(24, 24).unwrap();
+    assert!(
+        rgba.chunks_exact(4)
+            .all(|pixel| pixel == [0xFF, 0, 0, 0xFF]),
+        "every pixel is the first stop"
+    );
+
+    // An ellipse 40000 units long and 4 units tall, centred on the canvas. In
+    // f32 the short axis cancelled to zero, which painted the last stop over
+    // a band that is four units tall and as wide as the canvas.
+    let asset = vdtoolkit::convert(thin_ellipse("0.0012", "12").as_bytes()).unwrap();
+    assert!(asset.to_xml().contains("aapt"), "{}", asset.to_xml());
+    assert_eq!(
+        normalized(&asset.analysis),
+        Some("elliptical radial gradient")
+    );
+    let size = 48;
+    let rgba = asset.render_rgba(size, size).unwrap();
+    let pixel = |x: u32, y: u32| {
+        let i = ((y * size + x) * 4) as usize;
+        (rgba[i], rgba[i + 1], rgba[i + 2])
+    };
+    // Two pixels to a unit: the inner band is the eight rows around y = 12
+    // and reaches both sides of the canvas; everything else is the outer band.
+    let inner = (0x15, 0x9A, 0x55);
+    let outer = (0xC5, 0x2A, 0x54);
+    assert_eq!(pixel(24, 24), inner, "centre");
+    assert_eq!(pixel(2, 21), inner, "left end of the band");
+    assert_eq!(pixel(45, 26), inner, "right end of the band");
+    assert_eq!(pixel(24, 17), outer, "three units above the centre");
+    assert_eq!(pixel(24, 30), outer, "three units below the centre");
+}
+
+/// The 10000:1 ellipse, as `tools/android-renderer/fixtures/elliptical_thin.svg`
+/// draws it, with its centre moved: the transform multiplies `cx` by 10000.
+fn thin_ellipse(cx: &str, cy: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="{cx}" cy="{cy}" r="4"
+            gradientTransform="scale(10000 1)">
+            <stop offset="0" stop-color="#159A55"/><stop offset=".5" stop-color="#159A55"/>
+            <stop offset=".5" stop-color="#C52A54"/><stop offset="1" stop-color="#C52A54"/>
+        </radialGradient></defs>
+        <path d="M0 0H24V24H0Z" fill="url(#r)"/>
+    </svg>"##
+    )
+}
+
+#[test]
+fn rejects_an_ellipse_a_group_scale_cannot_draw_as_the_svg_does() {
+    // A group cannot scale by less than a thousandth, so beyond 1000:1 the
+    // long axis is shortened. Centred 3000 units off the canvas, the true
+    // ellipse still covers the canvas with its inner band; the shortened one
+    // would paint it all with the outer band.
+    let analysis = vdtoolkit::analyze(thin_ellipse(".3", "12").as_bytes()).unwrap();
+    assert_eq!(analysis.compatibility, Compatibility::Unsupported);
+    assert_eq!(
+        gradient_error(&analysis),
+        "radial gradient is too elongated to draw across the path it paints"
+    );
+
+    // Ten billion units away, the path counter-scaled into the group is too
+    // coarse in f32 to keep any height, and would paint nothing.
+    let analysis = vdtoolkit::analyze(thin_ellipse("0.0012", "1e10").as_bytes()).unwrap();
+    assert_eq!(analysis.compatibility, Compatibility::Unsupported);
+    assert_eq!(
+        gradient_error(&analysis),
+        "gradient geometry is too large or too far from the artwork to express"
+    );
+    // A group the path cannot be drawn in is no rewrite.
+    assert_eq!(normalized(&analysis), None);
+
+    // A stroke cannot hold the group at all, which is what it is told,
+    // however elongated the ellipse.
+    let analysis = vdtoolkit::analyze(
+        thin_ellipse(".3", "12")
+            .replace(
+                r#"fill="url(#r)""#,
+                r#"fill="none" stroke="url(#r)" stroke-width="2""#,
+            )
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        gradient_error(&analysis),
+        "elliptical radial gradients on strokes cannot be represented by a vector drawable or an ImageVector"
+    );
+
+    // How far the path may reach along the long axis depends on the stops.
+    // This one turns from red to blue within two ten-thousandths of its
+    // range, which the true ellipse puts in a band across the canvas and the
+    // shortened one beyond it, painting the canvas blue.
+    let analysis = vdtoolkit::analyze(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="-1.2" cy="12" r="4000"
+            gradientTransform="scale(10000 1)">
+            <stop offset="0" stop-color="red"/><stop offset=".0014" stop-color="red"/>
+            <stop offset=".0016" stop-color="blue"/><stop offset="1" stop-color="blue"/>
+        </radialGradient></defs>
+        <path d="M0 0H24V24H0Z" fill="url(#r)"/>
+    </svg>"##,
+    )
+    .unwrap();
+    assert_eq!(analysis.compatibility, Compatibility::Unsupported);
+    assert_eq!(
+        gradient_error(&analysis),
+        "radial gradient is too elongated to draw across the path it paints"
+    );
+}
+
+#[test]
+fn lowers_an_ellipse_just_past_the_group_scale_limit_and_on_large_artwork() {
+    // At 1001:1 the long axis is shortened by a thousandth, which moves the
+    // gradient by a hundred-thousandth of its range across the canvas.
+    let asset = vdtoolkit::convert(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="0.012" cy="12" r="1"
+            gradientTransform="scale(1001 1)">
+            <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </radialGradient></defs>
+        <path d="M0 0H24V24H0Z" fill="url(#r)"/>
+    </svg>"##,
+    )
+    .unwrap();
+    assert_eq!(
+        normalized(&asset.analysis),
+        Some("elliptical radial gradient")
+    );
+
+    // Two thousand units across, writing the scale at six decimals moves a
+    // hard stop by thousandths of a unit. That is the writer's precision, as
+    // for any number it writes, not a shortened ellipse.
+    let asset = vdtoolkit::convert(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="1024" cy="1024" r="1024"
+            gradientTransform="translate(1024 1024) scale(1 .6180345) translate(-1024 -1024)">
+            <stop offset=".8" stop-color="red"/><stop offset=".8" stop-color="blue"/>
+        </radialGradient></defs>
+        <path d="M0 0H2048V2048H0Z" fill="url(#r)"/>
+    </svg>"##,
+    )
+    .unwrap();
+    assert_eq!(
+        normalized(&asset.analysis),
+        Some("elliptical radial gradient")
+    );
+
+    // Twenty thousand units across, f32 alone is coarser than a thousandth,
+    // and the path mapped back out of the group carries that much.
+    let asset = vdtoolkit::convert(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="10000" cy="10000" r="5000"
+            gradientTransform="rotate(30 10000 10000) translate(10000 10000) scale(1 .37) translate(-10000 -10000)">
+            <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </radialGradient></defs>
+        <path d="M0 0H20000V20000H0Z" fill="url(#r)"/>
+    </svg>"##,
+    )
+    .unwrap();
+    assert_eq!(
+        normalized(&asset.analysis),
+        Some("elliptical radial gradient")
+    );
+}
+
+/// A 24 by 24 SVG whose path `d` is filled by a red-to-blue radial gradient
+/// with the given attributes, in user space.
+fn radial_fill(gradient: &str, stops: &str, d: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" {gradient}>{stops}</radialGradient></defs>
+        <path d="{d}" fill="url(#r)"/>
+    </svg>"##
+    )
+}
+
+const RED_TO_BLUE: &str =
+    r##"<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>"##;
+
+#[test]
+fn checks_an_ellipse_group_only_where_it_can_change_the_drawing() {
+    // A 3:1 ellipse with a ramp a thousandth wide, on a path entirely past
+    // its radius. Both the SVG and the drawable paint it the last stop, so
+    // the six-decimal rounding of the group's scale changes nothing.
+    let analysis = vdtoolkit::analyze(
+        radial_fill(
+            r#"cx="4" cy="4" r="1" gradientTransform="translate(4 4) scale(3 1) translate(-4 -4)""#,
+            r##"<stop offset=".5" stop-color="red"/><stop offset=".501" stop-color="blue"/>"##,
+            "M0 4H24V24H0Z",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(normalized(&analysis), Some("elliptical radial gradient"));
+
+    // Stops a ten-thousandth apart, as an editor writes a hard stop, on a 3:1
+    // ellipse. The six decimals the group's scale is written with move that
+    // change by a millionth of a unit, which no colour step can show.
+    let analysis = vdtoolkit::analyze(
+        radial_fill(
+            r#"cx="4" cy="12" r="1" gradientTransform="translate(12 0) scale(3 1) translate(-4 0)""#,
+            r##"<stop offset="0" stop-color="red"/><stop offset=".4999" stop-color="red"/>
+            <stop offset=".5" stop-color="blue"/><stop offset="1" stop-color="blue"/>"##,
+            "M0 0H24V24H0Z",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(normalized(&analysis), Some("elliptical radial gradient"));
+
+    // A hard stop moves no colour, but it can move an edge. Shortened to a
+    // thousand times its width, this ellipse would paint its first stop's
+    // red band, eight units tall, blue.
+    let analysis = vdtoolkit::analyze(
+        radial_fill(
+            r#"cx="-.8" cy="12" r="4000" gradientTransform="scale(10000 1)""#,
+            r##"<stop offset="0" stop-color="red"/><stop offset=".001" stop-color="red"/>
+            <stop offset=".001" stop-color="blue"/><stop offset="1" stop-color="blue"/>"##,
+            "M0 0H24V24H0Z",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        gradient_error(&analysis),
+        "radial gradient is too elongated to draw across the path it paints"
+    );
+
+    // A strip a hundred million units long and one unit tall. Mapped back
+    // around a pivot two hundred million units off, its two rows land on
+    // one f32; the strip's length must not excuse the lost row.
+    let analysis = vdtoolkit::analyze(
+        radial_fill(
+            r#"cx="0" cy="2e8" r="4e8" gradientTransform="scale(1 .5)""#,
+            RED_TO_BLUE,
+            "M0 0H100000000V1H0Z",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        gradient_error(&analysis),
+        "gradient geometry is too large or too far from the artwork to express"
+    );
+
+    // Rounding the scale to the writer's six decimals pushes a radius at the
+    // top of f32 past it.
+    let analysis = vdtoolkit::analyze(
+        radial_fill(
+            r#"cx="0" cy="0" r="3.402823e38" gradientTransform="scale(1 .5000004)""#,
+            RED_TO_BLUE,
+            "M0 0H24V24H0Z",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        gradient_error(&analysis),
+        "gradient geometry is too large or too far from the artwork to express"
+    );
+}
+
+#[test]
+fn optimize_keeps_the_rotation_of_an_ellipse_group() {
+    // The group pivots two million units off the canvas. Its rotation of
+    // half a thousandth of a degree, rounded to zero, moved the path drawn
+    // in it down by seventeen units.
+    let mut asset = vdtoolkit::convert(
+        radial_fill(
+            r#"cx="0" cy="0" r="3000000" gradientTransform="translate(2000000 0) rotate(.00049) scale(1 .0014)""#,
+            RED_TO_BLUE,
+            "M0 0H24V24H0Z",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    asset.optimize();
+    let rgba = asset.render_rgba(24, 24).unwrap();
+    assert!(
+        rgba.chunks_exact(4).all(|pixel| pixel[3] == 0xFF),
+        "{}",
+        asset.to_xml()
+    );
+}
+
+#[test]
+fn optimize_keeps_the_scale_of_an_ellipse_group() {
+    // The path in an elliptical gradient's group is counter-scaled by the
+    // group's scale, here 0.0014. Rounded to 0.001, it shrank the painted
+    // rectangle to rows 3.43 to 20.57 of 24.
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="12" cy="12" r="10"
+            gradientTransform="translate(12 12) scale(1 .0014) translate(-12 -12)">
+            <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </radialGradient></defs>
+        <path d="M0 0H24V24H0Z" fill="url(#r)"/>
+    </svg>"##;
+    let mut asset = vdtoolkit::convert(source).unwrap();
+    asset.optimize();
+    let rgba = asset.render_rgba(24, 24).unwrap();
+    assert!(
+        rgba.chunks_exact(4).all(|pixel| pixel[3] == 0xFF),
+        "{}",
+        asset.to_xml()
+    );
+}
+
+/// The message of the `VDT003` error that rejected a file.
+fn gradient_error(analysis: &vdtoolkit::Analysis) -> &str {
+    &analysis
+        .diagnostics
+        .iter()
+        .find(|diagnostic| matches!(diagnostic.code, DiagnosticCode::UnsupportedGradient))
+        .unwrap_or_else(|| panic!("no VDT003: {:?}", analysis.diagnostics))
+        .message
+}
+
+#[test]
+fn optimize_keeps_a_gradient_near_the_top_of_f32_finite() {
+    // An end point near 1e37 fits in f32, but times 1000 it does not.
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+        <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1e16" y2="0"
+            gradientTransform="scale(1e21)"><stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs>
+        <path d="M0 0H24V24H0Z" fill="url(#g)"/>
+    </svg>"##;
+    let mut asset = vdtoolkit::convert(source).unwrap();
+    asset.optimize();
+    let xml = asset.to_xml();
+    assert!(attribute(&xml, "endX").is_finite(), "{xml}");
+    assert!(!xml.contains("inf"), "{xml}");
+}
+
+#[test]
+fn an_approximation_warning_does_not_hide_the_error_with_its_code() {
+    // The focal point is approximated with a VDT003 warning; the radius then
+    // overflows, which is a VDT003 error, and the error is what rejects it.
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="3e38" fx="1e38"
+            gradientTransform="scale(2)"><stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
+        <path d="M0 0H24V24H0Z" fill="url(#r)"/>
+    </svg>"##;
+    let analysis = vdtoolkit::analyze_with_options(source, true).unwrap();
+    assert_eq!(analysis.compatibility, Compatibility::Unsupported);
+    assert!(
+        analysis.diagnostics.iter().any(|diagnostic| {
+            matches!(diagnostic.code, DiagnosticCode::UnsupportedGradient)
+                && matches!(diagnostic.severity, Severity::Error)
+        }),
+        "{:?}",
+        analysis.diagnostics
+    );
+}
+
+#[test]
+fn rejects_gradients_whose_geometry_leaves_the_range_of_f32() {
+    // Nothing a drawable can write places these gradients, and one stop would
+    // be a guess, so they are unsupported rather than exact.
+    for (name, gradient) in [
+        (
+            "an ellipse whose group cannot be mapped back",
+            r#"<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1e38" spreadMethod="repeat" gradientTransform="matrix(2 2 -1 1 3e38 0)">"#,
+        ),
+        (
+            "a radius that overflows",
+            r#"<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="3e38" gradientTransform="scale(2)">"#,
+        ),
+        (
+            "an elliptical radius that overflows",
+            r#"<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="3e38" gradientTransform="scale(2 1.5)">"#,
+        ),
+        (
+            "a centre that overflows",
+            r#"<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="3e38" cy="0" r="1" gradientTransform="scale(2)">"#,
+        ),
+        (
+            "a linear axis whose ends are one f32",
+            r#"<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1" y2="0" gradientTransform="translate(1e9)">"#,
+        ),
+        (
+            "a linear axis that overflows",
+            r#"<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1e30" y2="0" gradientTransform="scale(1e20)">"#,
+        ),
+    ] {
+        let end = if gradient.starts_with("<linear") {
+            "</linearGradient>"
+        } else {
+            "</radialGradient>"
+        };
+        let source = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs>{gradient}<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/>{end}</defs>
+<path d="M0 0h24v24H0z" fill="url(#g)"/>
+</svg>"##
+        );
+        let analysis = vdtoolkit::analyze(source.as_bytes()).unwrap();
+        assert_eq!(analysis.compatibility, Compatibility::Unsupported, "{name}");
+        let [diagnostic] = analysis.diagnostics.as_slice() else {
+            panic!(
+                "{name}: expected one diagnostic: {:?}",
+                analysis.diagnostics
+            );
+        };
+        assert!(
+            matches!(diagnostic.code, DiagnosticCode::UnsupportedGradient),
+            "{name}"
+        );
+        assert_eq!(
+            diagnostic.message,
+            "gradient geometry is too large or too far from the artwork to express",
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -6233,13 +6795,18 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
         );
     }
 
-    // Elliptical gradients that the f32 lowering cannot decompose (the short
-    // axis cancels to zero, or the group cannot be inverted) take the
-    // last-stop fallback today. However that is classified later, --strict
-    // must not accept it as exact.
-    for gradient in [
-        r#"cx="0" cy="12" r="1" gradientTransform="scale(10000 1)""#,
-        r#"cx="0" cy="0" r="1e38" spreadMethod="repeat" gradientTransform="matrix(2 2 -1 1 3e38 0)""#,
+    // An ellipse too elongated for f32 to decompose is lowered like any
+    // other, on a path narrow enough along its long axis, and one whose group
+    // cannot be mapped back is unsupported. --strict accepts neither as exact.
+    for (gradient, reported) in [
+        (
+            r#"cx="0.0012" cy="12" r="1" gradientTransform="scale(10000 1)""#,
+            "VDT011  uses constructs vdt rewrites without changing the drawing: elliptical radial gradient\n",
+        ),
+        (
+            r#"cx="0" cy="0" r="1e38" spreadMethod="repeat" gradientTransform="matrix(2 2 -1 1 3e38 0)""#,
+            "VDT003  gradient geometry is too large or too far from the artwork to express\n",
+        ),
     ] {
         fs::write(
             &input,
@@ -6247,13 +6814,14 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
 <defs><radialGradient id="g" gradientUnits="userSpaceOnUse" {gradient}>
 <stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
-<path d="M2 2h20v20H2z" fill="url(#g)"/>
+<path d="M10 2h4v20h-4z" fill="url(#g)"/>
 </svg>"##
             ),
         )
         .unwrap();
         let (code, stdout, _) = run(&["check", "--strict"]);
         assert_eq!(code, Some(2), "{gradient}: {stdout}");
+        assert!(stdout.contains(reported), "{gradient}: {stdout}");
     }
 }
 

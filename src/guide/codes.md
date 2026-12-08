@@ -6,7 +6,7 @@ Error. A `<mask>` that is not a single fully opaque white shape. VectorDrawable
 has clip paths but no masks: a clip is all or nothing, so a mask that fades
 (alpha or gray), subtracts (black shapes), nests, or carries effects cannot be
 drawn exactly. A mask of one opaque white shape is lowered to a clip path and
-raises no diagnostic.
+raises no error; like other rewrites, it is listed in `VDT011`.
 
 Fix in the artwork: replace the mask with outlined geometry, for example by
 intersecting or subtracting the shapes in the design tool ("flatten",

@@ -4983,19 +4983,27 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
     );
     assert!(!stdout.contains("VDT011"), "{stdout}");
 
-    // An ellipse too thin to draw is painted with its last stop; --strict
-    // must not accept that as exact.
-    fs::write(
-        &input,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
-<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="12" r="1" gradientTransform="scale(10000 1)">
+    // An elliptical gradient that cannot be drawn as one, because it is too
+    // thin or its group cannot be inverted, is painted with its last stop;
+    // --strict must not accept that as exact.
+    for gradient in [
+        r#"cx="0" cy="12" r="1" gradientTransform="scale(10000 1)""#,
+        r#"cx="0" cy="0" r="1e38" spreadMethod="repeat" gradientTransform="matrix(2 2 -1 1 3e38 0)""#,
+    ] {
+        fs::write(
+            &input,
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" {gradient}>
 <stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
 <path d="M2 2h20v20H2z" fill="url(#g)"/>
-</svg>"##,
-    )
-    .unwrap();
-    let (code, stdout, _) = run(&["check", "--strict"]);
-    assert_eq!(code, Some(2), "{stdout}");
+</svg>"##
+            ),
+        )
+        .unwrap();
+        let (code, stdout, _) = run(&["check", "--strict"]);
+        assert_eq!(code, Some(2), "{gradient}: {stdout}");
+    }
 }
 
 #[test]

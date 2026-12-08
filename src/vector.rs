@@ -1584,12 +1584,15 @@ fn lower_radial_gradient(
     let a = (radius * sigma1).max(MINIMUM_EXTENT);
     let b = (radius * sigma2).max(MINIMUM_EXTENT);
 
-    if a <= MINIMUM_EXTENT || b <= MINIMUM_EXTENT {
-        // Too thin to draw as a gradient: whatever paints it, a fill or a
-        // stroke, draws the last stop, which `--strict` must not accept as
-        // exact.
+    // When the ellipse cannot be drawn as a gradient, whatever paints it, a
+    // fill or a stroke, draws the last stop, which `--strict` must not accept
+    // as exact.
+    let mut fallback = || {
         require_normalization(compatibility, diagnostics, "elliptical radial gradient");
-        return solid_from_last_stop(&stops).map(|(p, a)| (p, a, None));
+        solid_from_last_stop(&stops).map(|(p, a)| (p, a, None))
+    };
+    if a <= MINIMUM_EXTENT || b <= MINIMUM_EXTENT {
+        return fallback();
     }
 
     let theta = 0.5 * (2.0 * f).atan2(e - g);
@@ -1616,7 +1619,7 @@ fn lower_radial_gradient(
         .pre_translate(-center.x, -center.y);
 
     let Some(inv_transform) = group_transform.invert() else {
-        return solid_from_last_stop(&stops).map(|(p, a)| (p, a, None));
+        return fallback();
     };
 
     Some((

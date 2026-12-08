@@ -4921,6 +4921,46 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
         stderr.contains(&format!("rejected by --strict ({listed})")),
         "{stderr}"
     );
+
+    // When something else blocks exact conversion, rewriting the listed
+    // constructs would not satisfy --strict, so the note stays out of text.
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<filter id="f"><feGaussianBlur stdDeviation="1"/></filter>
+<rect width="4" height="4" filter="url(#f)"/>
+</svg>"##,
+    )
+    .unwrap();
+    let (code, stdout, _) = run(&["inspect", "--strict"]);
+    assert_eq!(code, Some(2));
+    assert!(stdout.contains("VDT002"), "{stdout}");
+    assert!(!stdout.contains("VDT011"), "{stdout}");
+
+    // An approximate file is rejected for being approximate, not for
+    // needing normalization, which a plain path does not.
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="12" cy="12" r="10" fx="8" fy="12">
+<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
+<path d="M2 2h20v20H2z" fill="url(#g)"/>
+</svg>"##,
+    )
+    .unwrap();
+    let (code, stdout, _) = run(&["check", "--strict", "--allow-approximate"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        stdout.starts_with("✗ Rejected by --strict: converts only approximately"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("VDT011"), "{stdout}");
+    let (code, _, stderr) = run(&["convert", "--strict", "--allow-approximate"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("converts only approximately and was rejected by --strict"),
+        "{stderr}"
+    );
 }
 
 #[test]

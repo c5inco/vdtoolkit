@@ -268,12 +268,9 @@ fn preflight(
                 }
             }
             "mask" if direct => {}
-            "mask" if source_mask_may_lower(&node) => vector::note_normalization(
-                &mut compatibility,
-                &mut diagnostics,
-                "<mask> as a clip path",
-                location,
-            ),
+            "mask" if source_mask_may_lower(&node) => {
+                vector::note_normalization(&mut compatibility, &mut diagnostics, "<mask>", location)
+            }
             "mask" => push_unsupported(
                 &mut compatibility,
                 &mut diagnostics,

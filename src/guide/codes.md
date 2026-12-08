@@ -96,16 +96,16 @@ Error. An `href` or `url(...)` that points outside the file, including CSS
 
 Info. The SVG uses constructs vdt rewrites without changing what is drawn,
 and the message lists the ones this file uses, such as `<rect>`, `<circle>`,
-`<use>`, `<style>`, `transform`, `opacity`, a `<mask>` lowered to a clip path,
-a transformed or elliptical radial gradient, or a size taken from the viewBox
-when `width` and `height` are missing. `compatibility` is
-`exact_with_normalization` and the file converts.
+`<use>`, `<style>`, `<mask>`, `transform`, `opacity`, a transformed or
+elliptical radial gradient, or a size taken from the viewBox when `width` and
+`height` are missing. `compatibility` is `exact_with_normalization` and the
+file converts.
 
-Only `--strict` rejects it, so text output shows it only under `--strict`,
-where it says what to rewrite; JSON output always includes it. Do not pass
-`--strict` unless asked. To pass `--strict`, rewrite the listed constructs as
-plain paths in the design tool, for example by flattening shapes and
-transforms on export.
+Only `--strict` rejects it, so text output shows it only when it is why
+`--strict` rejects the file, and there it says what to rewrite. JSON output
+always includes it. Do not pass `--strict` unless asked. To pass `--strict`,
+rewrite the listed constructs as plain paths in the design tool, for example
+by flattening shapes and transforms on export.
 
 ## VDT012: unsupported stroke transform
 

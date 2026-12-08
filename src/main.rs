@@ -687,8 +687,16 @@ fn stem_of(output: Option<&PathBuf>, input: &Path) -> String {
 }
 
 /// The error `--strict` raises for a file that converts only after
-/// normalization, naming what `VDT011` says would be rewritten.
+/// normalization, naming what `VDT011` says would be rewritten, or only
+/// approximately.
 fn rejected_by_strict(analysis: &Analysis) -> Error {
+    if analysis.compatibility == Compatibility::Approximate {
+        return Error::InvalidInput(
+            "converts only approximately and was rejected by --strict; \
+             `vdt inspect --allow-approximate` lists what would change"
+                .to_owned(),
+        );
+    }
     let rewritten = analysis
         .diagnostics
         .iter()
@@ -1552,12 +1560,18 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, args: &ReportArgs) {
         .compatibility
         .is_convertible(args.allow_approximate);
     let rejected_by_strict = args.strict && analysis.compatibility != Compatibility::Exact;
+    // Normalization is the reason --strict rejects a file only when nothing
+    // else stands between it and exact conversion.
+    let normalization_blocks =
+        args.strict && analysis.compatibility == Compatibility::ExactWithNormalization;
     let verdict = if raster {
         "Adaptive layer image"
     } else if !compatible {
         "Not exactly representable as VectorDrawable"
-    } else if rejected_by_strict {
+    } else if normalization_blocks {
         "Rejected by --strict: needs normalization"
+    } else if rejected_by_strict {
+        "Rejected by --strict: converts only approximately"
     } else if analysis.compatibility == Compatibility::Approximate {
         "VectorDrawable compatible with --allow-approximate"
     } else {
@@ -1575,9 +1589,9 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, args: &ReportArgs) {
     for diagnostic in &analysis.diagnostics {
         // Normalization changes nothing that is drawn and blocks only
         // --strict, and the compatibility line below already says it applies,
-        // so the list of what is rewritten is printed when it is the reason
-        // --strict fails. JSON always carries it.
-        if diagnostic.code == DiagnosticCode::NormalizationRequired && !args.strict {
+        // so the list of what is rewritten is printed only when it is the
+        // reason --strict fails. JSON always carries it.
+        if diagnostic.code == DiagnosticCode::NormalizationRequired && !normalization_blocks {
             continue;
         }
         let location = diagnostic

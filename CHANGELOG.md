@@ -11,11 +11,13 @@ follow [Semantic Versioning](https://semver.org/).
 - The `VDT011` normalization note names what vdt rewrites, such as `<rect>`,
   `transform`, `opacity`, or a size taken from the viewBox, instead of saying
   only that normalization is required. Text output from `inspect` and `check`
-  shows it only with `--strict`, the one mode it changes the result of; JSON
+  shows it only when it is why `--strict` rejects a file; JSON
   output always includes it. With `--strict`, `inspect` and `check` print
   `✗ Rejected by --strict` instead of `✓ VectorDrawable compatible` for a
-  file that needs normalization, matching their exit code, and the converting
-  commands' `--strict` error lists what would be rewritten.
+  file that needs normalization or converts only approximately, matching
+  their exit code. The converting commands' `--strict` error lists what would
+  be rewritten, and says when a file is rejected for being approximate rather
+  than for needing normalization.
 
 ## [0.6.0] - 2026-11-11
 

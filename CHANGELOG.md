@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The `VDT011` normalization note names what vdt rewrites, such as `<rect>`,
+  `transform`, `opacity`, or a size taken from the viewBox, instead of saying
+  only that normalization is required. Text output from `inspect` and `check`
+  shows it only with `--strict`, the one mode it changes the result of; JSON
+  output always includes it. With `--strict`, `inspect` and `check` print
+  `✗ Rejected by --strict` instead of `✓ VectorDrawable compatible` for a
+  file that needs normalization, matching their exit code, and the converting
+  commands' `--strict` error lists what would be rewritten.
+
 ## [0.6.0] - 2026-11-11
 
 ### Added

@@ -1,6 +1,8 @@
 use usvg::tiny_skia_path::{PathSegment, Point, Transform};
 
-use crate::analysis::{Bounds, Compatibility, Diagnostic, DiagnosticCode, Metrics, Severity};
+use crate::analysis::{
+    Bounds, Compatibility, Diagnostic, DiagnosticCode, ElementLocation, Metrics, Severity,
+};
 
 #[derive(Clone, Debug)]
 pub struct VectorDrawable {
@@ -1423,7 +1425,7 @@ fn lower_linear_gradient(
         return None;
     };
     if !transform.is_identity() {
-        require_normalization(compatibility, diagnostics);
+        require_normalization(compatibility, diagnostics, "transformed gradient");
     }
     let direction_x = (inverse.sx * dx + inverse.ky * dy) / length_squared;
     let direction_y = (inverse.kx * dx + inverse.sy * dy) / length_squared;
@@ -1533,7 +1535,7 @@ fn lower_radial_gradient(
     }
     if let Some(scale) = similarity_scale(transform) {
         if !transform.is_identity() {
-            require_normalization(compatibility, diagnostics);
+            require_normalization(compatibility, diagnostics, "transformed gradient");
         }
         let center = mapped(transform, Point::from_xy(gradient.cx(), gradient.cy()));
         // Android requires a strictly positive radius; keep it representable.
@@ -1552,7 +1554,7 @@ fn lower_radial_gradient(
     }
 
     // Elliptical radial gradient: decompose into group scale, rotation, and pivot.
-    require_normalization(compatibility, diagnostics);
+    require_normalization(compatibility, diagnostics, "elliptical radial gradient");
 
     let center = mapped(transform, Point::from_xy(gradient.cx(), gradient.cy()));
     let sx = transform.sx;
@@ -1662,20 +1664,56 @@ fn similarity_scale(transform: Transform) -> Option<f32> {
     (x > 0.0 && (x - y).abs() <= relative * x.max(y) && dot.abs() <= relative * x * y).then_some(x)
 }
 
-fn require_normalization(compatibility: &mut Compatibility, diagnostics: &mut Vec<Diagnostic>) {
+/// Lead-in of the `VDT011` message; the constructs rewritten follow it, joined
+/// by `NORMALIZED_SEPARATOR`.
+const NORMALIZED_PREFIX: &str = "rewritten without changing the drawing: ";
+const NORMALIZED_SEPARATOR: &str = ", ";
+
+/// Record that `construct` is rewritten by safe normalization.
+///
+/// One `VDT011` diagnostic lists every distinct construct, in the order they
+/// were first met, and keeps the location of the first element that raised
+/// it. The location is computed on demand, so a document with thousands of
+/// transformed groups looks up one position, not thousands.
+pub(crate) fn note_normalization(
+    compatibility: &mut Compatibility,
+    diagnostics: &mut Vec<Diagnostic>,
+    construct: &str,
+    location: impl FnOnce() -> Option<ElementLocation>,
+) {
     compatibility.worsen(Compatibility::ExactWithNormalization);
-    if !diagnostics
-        .iter()
-        .any(|item| item.code.as_str() == DiagnosticCode::NormalizationRequired.as_str())
+    match diagnostics
+        .iter_mut()
+        .find(|item| item.code == DiagnosticCode::NormalizationRequired)
     {
-        diagnostics.push(Diagnostic {
+        Some(existing) => {
+            let listed = existing
+                .message
+                .strip_prefix(NORMALIZED_PREFIX)
+                .unwrap_or_default()
+                .split(NORMALIZED_SEPARATOR)
+                .any(|item| item == construct);
+            if !listed {
+                existing.message.push_str(NORMALIZED_SEPARATOR);
+                existing.message.push_str(construct);
+            }
+        }
+        None => diagnostics.push(Diagnostic {
             code: DiagnosticCode::NormalizationRequired,
             severity: Severity::Info,
-            message: "safe SVG normalization is required before lowering".to_owned(),
-            location: None,
+            message: format!("{NORMALIZED_PREFIX}{construct}"),
+            location: location(),
             suggestion: None,
-        });
+        }),
     }
+}
+
+fn require_normalization(
+    compatibility: &mut Compatibility,
+    diagnostics: &mut Vec<Diagnostic>,
+    construct: &str,
+) {
+    note_normalization(compatibility, diagnostics, construct, || None);
 }
 
 /// Largest `android:width` or `android:height` Android lint accepts for a

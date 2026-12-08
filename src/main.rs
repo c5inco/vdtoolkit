@@ -538,9 +538,7 @@ fn notification_one(args: &NotificationArgs, input: &Path, output: Option<Output
     )
     .map_err(hint_raster_convert)?;
     if args.strict && asset.analysis.compatibility != Compatibility::Exact {
-        return Err(Error::InvalidInput(
-            "requires normalization and was rejected by --strict".to_owned(),
-        ));
+        return Err(rejected_by_strict(&asset.analysis));
     }
     print_findings(input, &asset.analysis);
     if args.optimize {
@@ -644,9 +642,7 @@ fn compose_one(args: &ComposeArgs, input: &Path, output: Option<Output>) -> Resu
     }
     .map_err(hint_raster_convert)?;
     if args.strict && asset.analysis.compatibility != Compatibility::Exact {
-        return Err(Error::InvalidInput(
-            "requires normalization and was rejected by --strict".to_owned(),
-        ));
+        return Err(rejected_by_strict(&asset.analysis));
     }
     apply_size(args.size, &mut asset, input)?;
     // The API level the drawn Kotlin needs is a note about this file's output,
@@ -688,6 +684,20 @@ fn stem_of(output: Option<&PathBuf>, input: &Path) -> String {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// The error `--strict` raises for a file that converts only after
+/// normalization, naming what `VDT011` says would be rewritten.
+fn rejected_by_strict(analysis: &Analysis) -> Error {
+    let rewritten = analysis
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == DiagnosticCode::NormalizationRequired)
+        .map(|diagnostic| format!(" ({})", diagnostic.message))
+        .unwrap_or_default();
+    Error::InvalidInput(format!(
+        "requires normalization and was rejected by --strict{rewritten}"
+    ))
 }
 
 /// Print a converted file's warnings, and the flattening note a notification
@@ -1207,9 +1217,7 @@ fn adaptive_layer(
                 error => error,
             })?;
         if args.strict && asset.analysis.compatibility != Compatibility::Exact {
-            return Err(Error::InvalidInput(
-                "requires normalization and was rejected by --strict".to_owned(),
-            ));
+            return Err(rejected_by_strict(&asset.analysis));
         }
         asset.to_icon(kind, fit)?;
         Ok(asset)
@@ -1325,9 +1333,7 @@ fn convert_one(
     let mut asset = vdtoolkit::convert_file_with_options(input, args.allow_approximate)
         .map_err(hint_raster_convert)?;
     if args.strict && asset.analysis.compatibility != Compatibility::Exact {
-        return Err(Error::InvalidInput(
-            "requires normalization and was rejected by --strict".to_owned(),
-        ));
+        return Err(rejected_by_strict(&asset.analysis));
     }
     apply_size(args.size, &mut asset, input)?;
     for diagnostic in &asset.analysis.diagnostics {
@@ -1522,7 +1528,7 @@ fn report(args: ReportArgs, inspect: bool) -> Result<Outcome> {
                     println!("{}", path.display());
                 }
                 match result {
-                    Ok(analysis) => print_human(analysis, inspect, args.allow_approximate),
+                    Ok(analysis) => print_human(analysis, inspect, &args),
                     Err(error) => println!("✗ Could not analyze: {error}"),
                 }
             }
@@ -1540,13 +1546,18 @@ fn report(args: ReportArgs, inspect: bool) -> Result<Outcome> {
     })
 }
 
-fn print_human(analysis: &AnalysisReport, inspect: bool, allow_approximate: bool) {
+fn print_human(analysis: &AnalysisReport, inspect: bool, args: &ReportArgs) {
     let raster = analysis.image.is_some();
-    let compatible = analysis.compatibility.is_convertible(allow_approximate);
+    let compatible = analysis
+        .compatibility
+        .is_convertible(args.allow_approximate);
+    let rejected_by_strict = args.strict && analysis.compatibility != Compatibility::Exact;
     let verdict = if raster {
         "Adaptive layer image"
     } else if !compatible {
         "Not exactly representable as VectorDrawable"
+    } else if rejected_by_strict {
+        "Rejected by --strict: needs normalization"
     } else if analysis.compatibility == Compatibility::Approximate {
         "VectorDrawable compatible with --allow-approximate"
     } else {
@@ -1554,10 +1565,21 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, allow_approximate: bool
     };
     println!(
         "{} {}",
-        if raster || compatible { "✓" } else { "✗" },
+        if raster || (compatible && !rejected_by_strict) {
+            "✓"
+        } else {
+            "✗"
+        },
         verdict
     );
     for diagnostic in &analysis.diagnostics {
+        // Normalization changes nothing that is drawn and blocks only
+        // --strict, and the compatibility line below already says it applies,
+        // so the list of what is rewritten is printed when it is the reason
+        // --strict fails. JSON always carries it.
+        if diagnostic.code == DiagnosticCode::NormalizationRequired && !args.strict {
+            continue;
+        }
         let location = diagnostic
             .location
             .as_ref()
@@ -1874,7 +1896,12 @@ fn print_error(path: Option<&Path>, error: &Error) {
         None => eprintln!("error: {error}"),
     }
     if let Error::Incompatible(analysis) = error {
-        for diagnostic in &analysis.diagnostics {
+        // What normalization would rewrite is no reason the file failed.
+        for diagnostic in analysis
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code != DiagnosticCode::NormalizationRequired)
+        {
             eprintln!("{}  {}", diagnostic.code.as_str(), diagnostic.message);
         }
     }

@@ -186,9 +186,12 @@ fn draw_path(
         };
         pixmap.fill_path(&geometry, &paint, rule, transform, clip);
     }
+    // A stroke the XML leaves out is not drawn: tiny-skia, like Android,
+    // would draw its width of zero as a hairline.
     if let Some(shader) = path
         .stroke
         .as_ref()
+        .filter(|_| serializes_nonzero(path.stroke_width))
         .and_then(|stroke| shader(stroke, path.stroke_alpha))
     {
         let paint = sk::Paint {

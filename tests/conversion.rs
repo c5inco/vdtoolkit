@@ -2056,21 +2056,48 @@ fn xml_leaves_out_a_stroke_whose_width_prints_as_zero() {
     // Skia draws a width of zero as a hairline, one pixel wide, where the SVG
     // draws nothing. A stroke `optimize` rounds to zero, or that SVG already
     // gives a width of zero, must not reach the drawable.
-    let source =
-        br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-        <path d="M2 2L22 22" fill="#123456" stroke="#FF0000" stroke-width="0.0004"/>
-        <path d="M2 22L22 2" fill="#654321" stroke="#00FF00" stroke-width="0"/>
-    </svg>"##;
-    let mut asset = vdtoolkit::convert(source).unwrap();
+    let drawing = |strokes: bool| {
+        let (thin, zero, gradient) = if strokes {
+            (
+                r##" stroke="#FF0000" stroke-width="0.0004""##,
+                r##" stroke="#00FF00" stroke-width="0""##,
+                r##" stroke="url(#g)" stroke-width="0.0004""##,
+            )
+        } else {
+            ("", "", "")
+        };
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+            <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="2" y1="0" x2="22" y2="0">
+                <stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#FFF"/>
+            </linearGradient></defs>
+            <path d="M2 2L22 22" fill="#123456"{thin}/>
+            <path d="M2 22L22 2" fill="#654321"{zero}/>
+            <path d="M2 12H22" fill="none"{gradient}/>
+        </svg>"##
+        )
+        .into_bytes()
+    };
+    let mut asset = vdtoolkit::convert(&drawing(true)).unwrap();
     let plain = asset.to_xml();
     assert!(plain.contains(r#"android:strokeWidth="0.0004""#), "{plain}");
+    assert!(
+        plain.contains(r#"<aapt:attr name="android:strokeColor">"#),
+        "{plain}"
+    );
     assert!(!plain.contains("#00FF00"), "{plain}");
 
     asset.optimize();
     let optimized = asset.to_xml();
-    for absent in ["android:strokeWidth", "android:strokeColor"] {
+    for absent in ["android:strokeWidth", "android:strokeColor", "aapt"] {
         assert!(!optimized.contains(absent), "{optimized}");
     }
+    let mut unstroked = vdtoolkit::convert(&drawing(false)).unwrap();
+    unstroked.optimize();
+    assert!(
+        asset.render_rgba(48, 48).unwrap() == unstroked.render_rgba(48, 48).unwrap(),
+        "the preview draws no hairline for a stroke the drawable leaves out"
+    );
     for fill in ["#123456", "#654321"] {
         assert!(
             optimized.contains(&format!(r#"android:fillColor="{fill}""#)),

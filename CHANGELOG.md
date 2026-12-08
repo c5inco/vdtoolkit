@@ -8,6 +8,20 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `vdt preview` renders an adaptive launcher icon to one PNG contact sheet the
+  way launchers show it: the whole 108dp layer with what masks cut away
+  shaded, the icon under the circle, squircle, and rounded-square masks AOSP
+  ships, and, when there is a monochrome layer, the themed icon Android 13+
+  tints, each labelled. It takes the same layer flags as `adaptive`
+  (`--foreground`, `--background`, `--background-color`, `--monochrome`, their
+  `-image` variants, `--fit`, and `--background-fit`), printing the same
+  findings, or reads an icon already written into a `res/` directory with
+  `--res` and `--name`: vector drawables, PNG, WebP, and JPEG layers, colors
+  and `@color/` references, and `<inset>` layers as Android Studio writes
+  them. Anything a drawable can say that preview cannot draw, such as a tint
+  or a sweep gradient, is refused rather than left out. `--safe-zone` outlines
+  the 66dp circle on every tile, and `--size` sets the pixels across each
+  masked icon, 192 by default. `vdt guide adaptive` explains it.
 - `--replace` on `vdt adaptive` deletes the old layer files vdt used to only
   name in a note, such as Android Studio's `drawable/ic_launcher_foreground.xml`,
   when a plain text search of the XML in `res/` and the manifest beside it

@@ -1,0 +1,178 @@
+//! `vdt preview`: the contact sheet it renders from layer files, and from a
+//! `res/` directory `adaptive` or Android Studio wrote.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use resvg::tiny_skia::Pixmap;
+
+fn vdt(args: &[&str], dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn succeeds(args: &[&str], dir: &Path) -> String {
+    let output = vdt(args, dir);
+    assert!(output.status.success(), "vdt {args:?}: {output:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+const LOGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 20">
+    <path fill="#FFFFFF" d="M12 0 L24 20 H0 Z"/>
+    <circle cx="12" cy="13" r="3" fill="#1B5E20" fill-opacity="0.8"/></svg>"##;
+
+const BACKGROUND: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 54">
+    <defs><radialGradient id="g" cx="0.3" cy="0.3" r="0.8">
+    <stop offset="0" stop-color="#43A047"/><stop offset="1" stop-color="#0D47A1"/>
+    </radialGradient></defs>
+    <rect width="108" height="54" fill="url(#g)"/>
+    <path d="M0 0L108 54" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/></svg>"##;
+
+#[test]
+fn previewing_svgs_and_the_res_adaptive_wrote_from_them_draws_the_same_sheet() {
+    // The sheet drawn from the SVGs is the one drawn by reading back what
+    // `adaptive` wrote, which checks that `--res` reads every attribute the
+    // writer uses: a non-square background covered and cropped, a radial
+    // gradient, a stroke, a fill alpha, and the --fit placement.
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("logo.svg"), LOGO).unwrap();
+    fs::write(dir.join("bg.svg"), BACKGROUND).unwrap();
+    let layers = [
+        "--foreground",
+        "logo.svg",
+        "--background",
+        "bg.svg",
+        "--monochrome",
+        "logo.svg",
+        "--fit",
+        "60",
+    ];
+    succeeds(&[&["adaptive"], &layers[..], &["-o", "res"]].concat(), dir);
+    for pretty in [false, true] {
+        if pretty {
+            succeeds(
+                &[&["adaptive"], &layers[..], &["-o", "res", "--pretty"]].concat(),
+                dir,
+            );
+        }
+        succeeds(
+            &[
+                &["preview"],
+                &layers[..],
+                &["--safe-zone", "-o", "svgs.png"],
+            ]
+            .concat(),
+            dir,
+        );
+        succeeds(
+            &["preview", "--res", "res", "--safe-zone", "-o", "res.png"],
+            dir,
+        );
+        let from_svgs = fs::read(dir.join("svgs.png")).unwrap();
+        assert_eq!(from_svgs, fs::read(dir.join("res.png")).unwrap());
+    }
+    // ic_launcher_round holds the same icon.
+    succeeds(
+        &[
+            "preview",
+            "--res",
+            "res",
+            "--name",
+            "ic_launcher_round",
+            "--safe-zone",
+            "-o",
+            "round.png",
+        ],
+        dir,
+    );
+    assert_eq!(
+        fs::read(dir.join("svgs.png")).unwrap(),
+        fs::read(dir.join("round.png")).unwrap()
+    );
+}
+
+#[test]
+fn reads_a_studio_icon_with_an_inset_bitmap_and_a_color_reference() {
+    let temp = tempfile::tempdir().unwrap();
+    let res = temp.path().join("res");
+    let write = |path: &str, contents: &[u8]| {
+        let path = res.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    };
+    write(
+        "mipmap-anydpi-v26/ic_launcher.xml",
+        br#"<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@color/ic_launcher_background"/>
+            <foreground><inset android:drawable="@mipmap/ic_launcher_foreground"
+                android:inset="25%"/></foreground>
+        </adaptive-icon>"#,
+    );
+    write(
+        "values/colors.xml",
+        br#"<resources><color name="brand">#FF6D00</color>
+            <color name="ic_launcher_background">@color/brand</color></resources>"#,
+    );
+    write(
+        "values-night/colors.xml",
+        br#"<resources><color name="brand">#000000</color></resources>"#,
+    );
+    // An opaque white square: inset by a quarter on each side, it covers the
+    // middle 54dp of the layer.
+    let mut white = Pixmap::new(64, 64).unwrap();
+    white.fill(resvg::tiny_skia::Color::WHITE);
+    write(
+        "mipmap-xxxhdpi/ic_launcher_foreground.png",
+        &white.encode_png().unwrap(),
+    );
+    // A lower density holds a broken file that must not be the one chosen.
+    write("mipmap-mdpi/ic_launcher_foreground.png", b"not a png");
+
+    let stderr = succeeds(
+        &[
+            "preview",
+            "--res",
+            "res",
+            "--size",
+            "144",
+            "-o",
+            "sheet.png",
+        ],
+        temp.path(),
+    );
+    assert!(stderr.contains("no monochrome layer"), "{stderr}");
+    let sheet = Pixmap::load_png(temp.path().join("sheet.png")).unwrap();
+    // The circle tile is the second, after the 216px whole-layer tile, with
+    // 24px of padding around each.
+    let (left, top) = (24 + 216 + 24, 24 + (216 - 144) / 2);
+    let pixel = |dx: i32, dy: i32| {
+        let (x, y) = ((left + 72 + dx) as u32, (top + 72 + dy) as u32);
+        let p = sheet.pixel(x, y).unwrap();
+        (p.red(), p.green(), p.blue(), p.alpha())
+    };
+    // 2px per dp: the white square spans 27dp from the centre.
+    assert_eq!(pixel(0, 0), (255, 255, 255, 255));
+    assert_eq!(pixel(50, 0), (255, 255, 255, 255));
+    assert_eq!(pixel(60, 0), (0xFF, 0x6D, 0x00, 255));
+}
+
+#[test]
+fn needs_a_foreground_and_a_background_unless_reading_res() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("logo.svg"), LOGO).unwrap();
+    let output = vdt(
+        &["preview", "--foreground", "logo.svg", "-o", "a.png"],
+        temp.path(),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("--background-color"), "{stderr}");
+    let output = vdt(&["preview", "--res", "missing", "-o", "a.png"], temp.path());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!temp.path().join("a.png").exists());
+}

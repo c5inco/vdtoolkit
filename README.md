@@ -27,6 +27,7 @@ vdt inspect bell.svg --as notification --format json  # would it make a good not
 vdt optimize icon.svg -o ic_icon.xml                  # shorter numbers and path data, same rendering
 vdt adaptive --foreground fg.svg --background-color '#3DDC84' -o app/src/main/res
 vdt adaptive --foreground fg.svg --background-image hero.webp -o app/src/main/res
+vdt preview --res app/src/main/res --safe-zone -o preview.png   # see it under launcher masks
 vdt notification bell.svg -o res/drawable-anydpi/ic_stat_bell.xml
 vdt convert icon.svg --pretty                         # indented XML instead of single-line compact
 vdt compose icon.svg --package com.example.icons -o Icons/Icon.kt
@@ -39,10 +40,11 @@ vdt compose icon.svg --package com.example.icons -o Icons/Icon.kt
 | `inspect` | Report compatibility, diagnostics, minimum Android API, content bounds, and metrics. |
 | `optimize` | Convert, then shorten numbers and path data where it cannot change rendering. |
 | `adaptive` | Generate an adaptive launcher icon and its layer drawables into a `res/` directory. |
+| `preview` | Render an adaptive launcher icon to a PNG contact sheet: the whole layer, the circle, squircle, and rounded-square masks, and the themed icon. |
 | `notification` | Convert to a white 24dp notification icon drawable. |
 | `compose` | Convert to Compose Kotlin source, as an `ImageVector` or with `--draw` a `Painter` that draws the paths. Directory input requires `-o`. |
 
-Every command except `adaptive` accepts a file or a directory (failed files in a directory are reported on stderr while remaining files continue).
+Every command except `adaptive` and `preview` accepts a file or a directory (failed files in a directory are reported on stderr while remaining files continue).
 
 - `--format json`: emit a stable report with diagnostic codes for CI.
 - `--strict`: accept only inputs that need zero normalization (`exact`).
@@ -128,6 +130,16 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 | `VDT028` | Note: foreground/monochrome content is more than 1dp off the layer's center because the art is off-center in its viewBox; suggests `--fit-to content`. |
 
 Every layer is validated before any file is written, leaving the output directory untouched on error.
+
+#### Previewing a launcher icon
+
+`preview` renders the icon the way launchers show it, as one PNG contact sheet: the whole 108dp layer with what masks cut away shaded, the icon under the circle, squircle, and rounded-square masks AOSP ships, and, with a monochrome layer, the themed icon Android 13+ tints. It takes the same layer flags as `adaptive` (`--foreground`, `--background`, `--background-color`, `--monochrome`, the `-image` variants, `--fit`, `--background-fit`), or reads an icon already in a `res/` directory with `--res`, including one Android Studio wrote. `--safe-zone` outlines the 66dp circle on every tile and `--size` sets the pixels across each masked icon (192 by default).
+
+```sh
+vdt preview --foreground logo.svg --background-color '#3DDC84' --monochrome logo.svg \
+    --fit 66 --safe-zone -o preview.png
+vdt preview --res app/src/main/res --name ic_launcher_round -o preview.png
+```
 
 ### Compose Kotlin
 

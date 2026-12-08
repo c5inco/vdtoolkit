@@ -285,6 +285,80 @@ fn decode_jpeg(data: &[u8]) -> Result<Decoded> {
     Ok(opaque_layer(info.width.into(), info.height.into()))
 }
 
+/// Decode a PNG, WebP, or JPEG layer image into pixels to draw, for
+/// previewing it the way a launcher shows it.
+pub(crate) fn decode_pixmap(data: &[u8]) -> Result<tiny_skia::Pixmap> {
+    let undecodable = |format: &str, error: &dyn std::fmt::Display| {
+        Error::InvalidInput(format!("cannot decode {format}: {error}"))
+    };
+    let (width, height, rgba) = match ImageFormat::sniff(data) {
+        Some(ImageFormat::Png) => {
+            // Read the header and refuse an oversized image first, as
+            // `analyze_layer_image` does.
+            decode_png(data)?;
+            return tiny_skia::Pixmap::decode_png(data).map_err(|e| undecodable("PNG", &e));
+        }
+        Some(ImageFormat::Webp) => {
+            let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(data))
+                .map_err(|e| undecodable("WebP", &e))?;
+            let (width, height) = decoder.dimensions();
+            check_size(width, height)?;
+            let size = decoder.output_buffer_size().ok_or_else(|| {
+                Error::InvalidInput("WebP dimensions are too large to decode".to_owned())
+            })?;
+            let mut pixels = vec![0u8; size];
+            decoder
+                .read_image(&mut pixels)
+                .map_err(|e| undecodable("WebP", &e))?;
+            let rgba = if decoder.has_alpha() {
+                pixels
+            } else {
+                pixels
+                    .chunks_exact(3)
+                    .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], u8::MAX])
+                    .collect()
+            };
+            (width, height, rgba)
+        }
+        Some(ImageFormat::Jpeg) => {
+            let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(data));
+            decoder.read_info().map_err(|e| undecodable("JPEG", &e))?;
+            let info = decoder
+                .info()
+                .ok_or_else(|| Error::InvalidInput("JPEG has no frame header".to_owned()))?;
+            check_size(info.width.into(), info.height.into())?;
+            let pixels = decoder.decode().map_err(|e| undecodable("JPEG", &e))?;
+            let rgba = match info.pixel_format {
+                jpeg_decoder::PixelFormat::RGB24 => pixels
+                    .chunks_exact(3)
+                    .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], u8::MAX])
+                    .collect(),
+                jpeg_decoder::PixelFormat::L8 => {
+                    pixels.iter().flat_map(|&l| [l, l, l, u8::MAX]).collect()
+                }
+                format => {
+                    return Err(Error::InvalidInput(format!(
+                        "cannot preview a {format:?} JPEG; export it as RGB"
+                    )));
+                }
+            };
+            (info.width.into(), info.height.into(), rgba)
+        }
+        None => {
+            return Err(Error::InvalidInput(
+                "layer image must be a PNG, a WebP, or a JPEG; the file header is none of them"
+                    .to_owned(),
+            ));
+        }
+    };
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| Error::InvalidInput("layer image has no pixels".to_owned()))?;
+    for (pixel, rgba) in pixmap.pixels_mut().iter_mut().zip(rgba.chunks_exact(4)) {
+        *pixel = tiny_skia::ColorU8::from_rgba(rgba[0], rgba[1], rgba[2], rgba[3]).premultiply();
+    }
+    Ok(pixmap)
+}
+
 fn opaque_layer(width: u32, height: u32) -> Decoded {
     Decoded {
         width,

@@ -17,11 +17,13 @@ mod icon;
 mod kotlin;
 mod notification;
 mod optimize;
+mod preview;
 mod render;
 mod resource;
 mod short_path;
 mod svg;
 mod vector;
+mod vector_xml;
 mod xml;
 
 use std::path::Path;
@@ -52,6 +54,8 @@ pub use error::{Error, Result};
 pub use icon::IconKind;
 #[doc(hidden)]
 pub use notification::{Flattening, NOTIFICATION_ICON_LIVE_AREA, NOTIFICATION_ICON_SIZE};
+#[doc(hidden)]
+pub use preview::{AdaptiveIcon, PREVIEW_ICON_PIXELS, PreviewLayer};
 #[doc(hidden)]
 pub use resource::{is_resource_name, resource_name};
 

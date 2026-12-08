@@ -1,0 +1,896 @@
+//! Render an adaptive launcher icon the way launchers show it: its layers
+//! stacked on the 108dp canvas, cut by the masks launchers use, and as the
+//! themed icon Android 13+ draws from the monochrome layer.
+//!
+//! The result is one contact sheet, so the variants can be compared side by
+//! side in a single image.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use tiny_skia as sk;
+
+use crate::adaptive::{
+    ADAPTIVE_ICON_SAFE_RADIUS, ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_VISIBLE_DIAMETER,
+};
+use crate::vector::{Color, VectorDrawable};
+use crate::vector_xml::{self, ANDROID};
+use crate::{Asset, Error, Result, bitmap, render};
+
+/// Pixels a masked icon is drawn at unless asked otherwise: the 72dp visible
+/// area at `xxxhdpi`, which is how large a launcher draws a 48dp icon there.
+pub const PREVIEW_ICON_PIXELS: u32 = 192;
+
+/// One layer of an adaptive icon, as a launcher draws it: stretched over the
+/// whole 108dp layer, less any inset.
+#[derive(Clone)]
+pub struct PreviewLayer {
+    source: Source,
+    /// Left, top, right, and bottom inset as fractions of the layer.
+    inset: [f32; 4],
+}
+
+#[derive(Clone)]
+enum Source {
+    Vector(VectorDrawable),
+    Image(sk::Pixmap),
+}
+
+impl PreviewLayer {
+    /// A layer drawn from a converted drawable, such as one fitted with
+    /// [`Asset::to_icon`] or [`Asset::solid_adaptive_layer`].
+    pub fn vector(asset: &Asset) -> Self {
+        Self::from_source(Source::Vector(asset.drawable.clone()))
+    }
+
+    /// A layer drawn from a PNG, WebP, or JPEG, which Android stretches over
+    /// the layer whatever its size.
+    pub fn image(data: &[u8]) -> Result<Self> {
+        Ok(Self::from_source(Source::Image(bitmap::decode_pixmap(
+            data,
+        )?)))
+    }
+
+    fn from_source(source: Source) -> Self {
+        Self {
+            source,
+            inset: [0.0; 4],
+        }
+    }
+
+    /// Draw the layer, with `transform` mapping dp on the 108dp layer to
+    /// pixels.
+    fn draw(&self, pixmap: &mut sk::Pixmap, transform: sk::Transform) {
+        let [left, top, right, bottom] = self.inset.map(|inset| inset * ADAPTIVE_ICON_SIZE);
+        let (width, height) = (
+            ADAPTIVE_ICON_SIZE - left - right,
+            ADAPTIVE_ICON_SIZE - top - bottom,
+        );
+        if !(width > 0.0 && height > 0.0) {
+            return;
+        }
+        let onto = transform.pre_translate(left, top);
+        match &self.source {
+            Source::Vector(drawable) => render::draw(
+                pixmap,
+                drawable,
+                onto.pre_scale(
+                    width / drawable.viewport_width,
+                    height / drawable.viewport_height,
+                ),
+            ),
+            Source::Image(image) => pixmap.draw_pixmap(
+                0,
+                0,
+                image.as_ref(),
+                &sk::PixmapPaint {
+                    quality: sk::FilterQuality::Bicubic,
+                    ..sk::PixmapPaint::default()
+                },
+                onto.pre_scale(width / image.width() as f32, height / image.height() as f32),
+                None,
+            ),
+        }
+    }
+}
+
+/// The layers of an adaptive icon.
+#[derive(Clone)]
+pub struct AdaptiveIcon {
+    pub background: PreviewLayer,
+    pub foreground: PreviewLayer,
+    /// The layer themed launchers tint, on Android 13 and newer.
+    pub monochrome: Option<PreviewLayer>,
+}
+
+/// A shape a launcher cuts the icon to, or the whole layer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Tile {
+    /// The whole 108dp layer, with what masks cut away shaded.
+    Layer,
+    Circle,
+    Squircle,
+    RoundedSquare,
+    /// The monochrome layer, tinted on a tinted background under a circle.
+    Themed,
+}
+
+impl Tile {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Layer => "FULL LAYER",
+            Self::Circle => "CIRCLE",
+            Self::Squircle => "SQUIRCLE",
+            Self::RoundedSquare => "ROUNDED SQUARE",
+            Self::Themed => "THEMED",
+        }
+    }
+
+    /// The mask outline AOSP ships for the shape, on a 100-unit square that
+    /// covers the 72dp visible area.
+    fn mask(self) -> &'static str {
+        match self {
+            Self::Layer | Self::Circle | Self::Themed => {
+                "M50,0A50,50 0 1 1 50,100A50,50 0 1 1 50,0Z"
+            }
+            Self::Squircle => {
+                "M50,0C10,0 0,10 0,50C0,90 10,100 50,100C90,100 100,90 100,50C100,10 90,0 50,0Z"
+            }
+            Self::RoundedSquare => {
+                "M50,0L92,0C96.42,0 100,4.58 100,8L100,92C100,96.42 96.42,100 92,100L8,100\
+                 C4.58,100 0,96.42 0,92L0,8C0,4.42 4.42,0 8,0L50,0Z"
+            }
+        }
+    }
+}
+
+/// Background and tint of a themed icon in a light theme: the
+/// `system_accent1_100` and `system_neutral2_700` Launcher3 uses, from the
+/// default blue palette.
+const THEMED_BACKGROUND: Color = Color(0xD8, 0xE2, 0xFF);
+const THEMED_TINT: Color = Color(0x44, 0x47, 0x4F);
+
+const SHEET_BACKGROUND: Color = Color(0xEC, 0xEF, 0xF1);
+const LABEL_COLOR: Color = Color(0x37, 0x47, 0x4F);
+const SAFE_ZONE_COLOR: Color = Color(0xFF, 0x17, 0x44);
+
+/// dp outside the visible area on each side of the layer.
+const MARGIN: f32 = (ADAPTIVE_ICON_SIZE - ADAPTIVE_ICON_VISIBLE_DIAMETER) / 2.0;
+
+impl AdaptiveIcon {
+    /// Render a contact sheet: the whole layer, the icon under a circle, a
+    /// squircle, and a rounded square, and the themed icon when there is a
+    /// monochrome layer, side by side and labelled. Each masked icon is
+    /// `size` pixels across. With `safe_zone`, every tile also outlines the
+    /// 66dp circle Android asks key content to stay inside.
+    pub fn preview_png(&self, size: u32, safe_zone: bool) -> Result<Vec<u8>> {
+        self.sheet(size, safe_zone)?
+            .encode_png()
+            .map_err(|error| Error::InvalidInput(format!("cannot encode PNG: {error}")))
+    }
+
+    fn tiles(&self) -> Vec<Tile> {
+        let mut tiles = vec![
+            Tile::Layer,
+            Tile::Circle,
+            Tile::Squircle,
+            Tile::RoundedSquare,
+        ];
+        if self.monochrome.is_some() {
+            tiles.push(Tile::Themed);
+        }
+        tiles
+    }
+
+    fn sheet(&self, size: u32, safe_zone: bool) -> Result<sk::Pixmap> {
+        if !(16..=2048).contains(&size) {
+            return Err(Error::InvalidInput(format!(
+                "preview size must be between 16 and 2048 px, got {size}"
+            )));
+        }
+        let tiles: Vec<(Tile, sk::Pixmap)> = self
+            .tiles()
+            .into_iter()
+            .map(|tile| Ok((tile, self.tile(tile, size, safe_zone)?)))
+            .collect::<Result<_>>()?;
+        let pad = (size / 6).max(4);
+        let scale = (size / 96).max(1);
+        let label_height = GLYPH_ROWS * scale;
+        let row = tiles
+            .iter()
+            .map(|(_, pixmap)| pixmap.height())
+            .max()
+            .unwrap_or(0);
+        let columns: Vec<u32> = tiles
+            .iter()
+            .map(|(tile, pixmap)| pixmap.width().max(text_width(tile.label(), scale)))
+            .collect();
+        let width = pad + columns.iter().map(|column| column + pad).sum::<u32>();
+        let height = pad + row + pad / 2 + label_height + pad;
+        let mut sheet = sk::Pixmap::new(width, height).expect("sheet size is non-zero");
+        sheet.fill(color(SHEET_BACKGROUND, 1.0));
+        let mut x = pad;
+        for ((tile, pixmap), column) in tiles.iter().zip(&columns) {
+            sheet.draw_pixmap(
+                (x + (column - pixmap.width()) / 2) as i32,
+                (pad + (row - pixmap.height()) / 2) as i32,
+                pixmap.as_ref(),
+                &sk::PixmapPaint::default(),
+                sk::Transform::identity(),
+                None,
+            );
+            let label = text_width(tile.label(), scale);
+            draw_text(
+                &mut sheet,
+                tile.label(),
+                x + (column - label) / 2,
+                pad + row + pad / 2,
+                scale,
+            );
+            x += column + pad;
+        }
+        Ok(sheet)
+    }
+
+    /// Render one tile. A masked tile is `size` pixels across; the whole
+    /// layer is drawn at the same scale, so it is half as large again.
+    fn tile(&self, tile: Tile, size: u32, safe_zone: bool) -> Result<sk::Pixmap> {
+        let per_dp = size as f32 / ADAPTIVE_ICON_VISIBLE_DIAMETER;
+        let pixels = if tile == Tile::Layer {
+            (ADAPTIVE_ICON_SIZE * per_dp).round() as u32
+        } else {
+            size
+        };
+        let mut pixmap = sk::Pixmap::new(pixels, pixels)
+            .ok_or_else(|| Error::InvalidInput(format!("cannot render at {pixels} px")))?;
+        // dp on the 108dp layer to pixels; a masked tile shows only the 72dp
+        // visible area, so it starts that many dp in.
+        let transform = if tile == Tile::Layer {
+            sk::Transform::from_scale(per_dp, per_dp)
+        } else {
+            sk::Transform::from_scale(per_dp, per_dp).pre_translate(-MARGIN, -MARGIN)
+        };
+        match (tile, &self.monochrome) {
+            (Tile::Themed, Some(monochrome)) => {
+                pixmap.fill(color(THEMED_BACKGROUND, 1.0));
+                // Launchers tint the monochrome layer by its alpha alone.
+                let mut layer = sk::Pixmap::new(pixels, pixels).expect("tile size is non-zero");
+                monochrome.draw(&mut layer, transform);
+                let tint = color(THEMED_TINT, 1.0);
+                for pixel in layer.pixels_mut() {
+                    let alpha = pixel.alpha();
+                    let mut tinted = tint;
+                    tinted.apply_opacity(f32::from(alpha) / 255.0);
+                    *pixel = tinted.premultiply().to_color_u8();
+                }
+                pixmap.draw_pixmap(
+                    0,
+                    0,
+                    layer.as_ref(),
+                    &sk::PixmapPaint::default(),
+                    sk::Transform::identity(),
+                    None,
+                );
+            }
+            _ => {
+                self.background.draw(&mut pixmap, transform);
+                self.foreground.draw(&mut pixmap, transform);
+            }
+        }
+        let mask = path(tile.mask())?;
+        // The mask's 100 units cover the visible area.
+        let mask_transform = transform.pre_translate(MARGIN, MARGIN).pre_scale(
+            ADAPTIVE_ICON_VISIBLE_DIAMETER / 100.0,
+            ADAPTIVE_ICON_VISIBLE_DIAMETER / 100.0,
+        );
+        if tile == Tile::Layer {
+            // Shade what every mask cuts away, so the whole layer stays
+            // visible but the part launchers show stands out.
+            let mut outside = sk::PathBuilder::new();
+            outside.push_rect(
+                sk::Rect::from_xywh(0.0, 0.0, pixels as f32, pixels as f32)
+                    .expect("tile size is non-zero"),
+            );
+            let mut shade = outside.finish().expect("a rectangle builds");
+            let circle = mask
+                .clone()
+                .transform(mask_transform)
+                .expect("finite transform");
+            let mut builder = sk::PathBuilder::new();
+            builder.push_path(&shade);
+            builder.push_path(&circle);
+            shade = builder.finish().expect("two closed paths build");
+            pixmap.fill_path(
+                &shade,
+                &paint(Color(0, 0, 0), 0.55),
+                sk::FillRule::EvenOdd,
+                sk::Transform::identity(),
+                None,
+            );
+        } else {
+            let mut clip = sk::Mask::new(pixels, pixels).expect("tile size is non-zero");
+            clip.fill_path(&mask, sk::FillRule::Winding, true, mask_transform);
+            pixmap.apply_mask(&clip);
+        }
+        if safe_zone {
+            let center = ADAPTIVE_ICON_SIZE / 2.0;
+            let circle = sk::PathBuilder::from_circle(center, center, ADAPTIVE_ICON_SAFE_RADIUS)
+                .expect("a circle builds")
+                .transform(transform)
+                .expect("finite transform");
+            let width = (size as f32 / 96.0).max(1.0);
+            let stroke = sk::Stroke {
+                width,
+                dash: sk::StrokeDash::new(vec![width * 3.0, width * 2.0], 0.0),
+                ..sk::Stroke::default()
+            };
+            pixmap.stroke_path(
+                &circle,
+                &paint(SAFE_ZONE_COLOR, 1.0),
+                &stroke,
+                sk::Transform::identity(),
+                None,
+            );
+        }
+        Ok(pixmap)
+    }
+
+    /// Read the adaptive icon `name` from an Android `res/` directory, the way
+    /// `@mipmap/<name>` resolves on a high-density device running API 26 or
+    /// newer: its layers may be vector drawables, PNG, WebP, or JPEG images,
+    /// colors, or insets of any of those.
+    pub fn read(res: &Path, name: &str) -> Result<Self> {
+        Resources::new(res)?.adaptive_icon(name)
+    }
+}
+
+fn path(data: &str) -> Result<sk::Path> {
+    render::build(&vector_xml::parse_path_data(data)?)
+        .ok_or_else(|| Error::InvalidInput("empty mask path".to_owned()))
+}
+
+fn color(rgb: Color, alpha: f32) -> sk::Color {
+    sk::Color::from_rgba8(rgb.0, rgb.1, rgb.2, crate::vector::alpha_byte(alpha))
+}
+
+fn paint(rgb: Color, alpha: f32) -> sk::Paint<'static> {
+    let mut paint = sk::Paint::default();
+    paint.set_color(color(rgb, alpha));
+    paint.anti_alias = true;
+    paint
+}
+
+/// Rows of the label font: 5 × 7 glyphs on a 6 × 8 cell.
+const GLYPH_ROWS: u32 = 7;
+
+/// Rows of a glyph, top first, the leftmost column in the highest of 5 bits.
+fn glyph(c: char) -> [u8; 7] {
+    match c {
+        'A' => [14, 17, 17, 31, 17, 17, 17],
+        'B' => [30, 17, 17, 30, 17, 17, 30],
+        'C' => [14, 17, 16, 16, 16, 17, 14],
+        'D' => [30, 17, 17, 17, 17, 17, 30],
+        'E' => [31, 16, 16, 30, 16, 16, 31],
+        'F' => [31, 16, 16, 30, 16, 16, 16],
+        'G' => [14, 17, 16, 23, 17, 17, 15],
+        'H' => [17, 17, 17, 31, 17, 17, 17],
+        'I' => [14, 4, 4, 4, 4, 4, 14],
+        'J' => [7, 2, 2, 2, 2, 18, 12],
+        'K' => [17, 18, 20, 24, 20, 18, 17],
+        'L' => [16, 16, 16, 16, 16, 16, 31],
+        'M' => [17, 27, 21, 21, 17, 17, 17],
+        'N' => [17, 17, 25, 21, 19, 17, 17],
+        'O' => [14, 17, 17, 17, 17, 17, 14],
+        'P' => [30, 17, 17, 30, 16, 16, 16],
+        'Q' => [14, 17, 17, 17, 21, 18, 13],
+        'R' => [30, 17, 17, 30, 20, 18, 17],
+        'S' => [15, 16, 16, 14, 1, 1, 30],
+        'T' => [31, 4, 4, 4, 4, 4, 4],
+        'U' => [17, 17, 17, 17, 17, 17, 14],
+        'V' => [17, 17, 17, 17, 17, 10, 4],
+        'W' => [17, 17, 17, 21, 21, 21, 10],
+        'X' => [17, 17, 10, 4, 10, 17, 17],
+        'Y' => [17, 17, 10, 4, 4, 4, 4],
+        'Z' => [31, 1, 2, 4, 8, 16, 31],
+        _ => [0; 7],
+    }
+}
+
+fn text_width(text: &str, scale: u32) -> u32 {
+    (text.chars().count() as u32 * 6).saturating_sub(1) * scale
+}
+
+fn draw_text(pixmap: &mut sk::Pixmap, text: &str, x: u32, y: u32, scale: u32) {
+    let paint = paint(LABEL_COLOR, 1.0);
+    for (index, c) in text.chars().enumerate() {
+        for (row, bits) in glyph(c).iter().enumerate() {
+            for column in 0..5 {
+                if bits & (0b10000 >> column) == 0 {
+                    continue;
+                }
+                let rect = sk::Rect::from_xywh(
+                    (x + (index as u32 * 6 + column) * scale) as f32,
+                    (y + row as u32 * scale) as f32,
+                    scale as f32,
+                    scale as f32,
+                )
+                .expect("a glyph cell is non-empty");
+                pixmap.fill_rect(rect, &paint, sk::Transform::identity(), None);
+            }
+        }
+    }
+}
+
+/// The parts of a `res/` directory a launcher icon resolves through.
+struct Resources {
+    res: PathBuf,
+    /// Every resource folder, by name.
+    dirs: Vec<String>,
+    /// Raw `<color>` values by name, from the unqualified `values/` folder
+    /// first and then from any other values folder a phone in a light theme
+    /// would read.
+    colors: HashMap<String, String>,
+}
+
+/// How many references a color may pass through before it is a cycle.
+const MAX_COLOR_REFERENCES: usize = 16;
+
+impl Resources {
+    fn new(res: &Path) -> Result<Self> {
+        let entries = std::fs::read_dir(res).map_err(|source| Error::Read {
+            path: res.to_owned(),
+            source,
+        })?;
+        let mut dirs: Vec<String> = entries
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        dirs.sort();
+        let mut values: Vec<&String> = dirs
+            .iter()
+            .filter(|dir| rank(dir, "values").is_some())
+            .collect();
+        // The unqualified folder is what every other one overrides from.
+        values.sort_by_key(|dir| (dir.as_str() != "values", dir.as_str()));
+        let mut colors = HashMap::new();
+        for dir in values {
+            let Ok(files) = std::fs::read_dir(res.join(dir)) else {
+                continue;
+            };
+            let mut files: Vec<PathBuf> = files
+                .filter_map(std::result::Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "xml"))
+                .collect();
+            files.sort();
+            for file in files {
+                let Ok(text) = std::fs::read_to_string(&file) else {
+                    continue;
+                };
+                let Ok(document) = roxmltree::Document::parse(&text) else {
+                    continue;
+                };
+                for color in document
+                    .root_element()
+                    .children()
+                    .filter(|node| node.has_tag_name("color"))
+                {
+                    if let (Some(name), Some(value)) = (color.attribute("name"), color.text()) {
+                        colors
+                            .entry(name.to_owned())
+                            .or_insert_with(|| value.trim().to_owned());
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            res: res.to_owned(),
+            dirs,
+            colors,
+        })
+    }
+
+    /// The file a `@<kind>/<name>` reference resolves to: the folder a
+    /// high-density device would pick, any of the extensions given.
+    fn file(&self, kind: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
+        self.files(kind, name, extensions).into_iter().next()
+    }
+
+    /// Every file named `name` in a `kind` folder, best first.
+    fn files(&self, kind: &str, name: &str, extensions: &[&str]) -> Vec<PathBuf> {
+        let mut candidates: Vec<(Rank, PathBuf)> = Vec::new();
+        for dir in &self.dirs {
+            let Some(rank) = rank(dir, kind) else {
+                continue;
+            };
+            for extension in extensions {
+                let path = self.res.join(dir).join(name).with_extension(extension);
+                if path.is_file() {
+                    candidates.push((rank, path));
+                }
+            }
+        }
+        candidates.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+        candidates.into_iter().map(|(_, path)| path).collect()
+    }
+
+    fn adaptive_icon(&self, name: &str) -> Result<AdaptiveIcon> {
+        let found = ["mipmap", "drawable"]
+            .iter()
+            .flat_map(|kind| self.files(kind, name, &["xml"]))
+            .find(|path| {
+                std::fs::read_to_string(path).is_ok_and(|text| {
+                    roxmltree::Document::parse(&text)
+                        .is_ok_and(|doc| doc.root_element().has_tag_name("adaptive-icon"))
+                })
+            })
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "no adaptive icon named {name} in {}; expected \
+                     mipmap-anydpi-v26/{name}.xml holding <adaptive-icon>",
+                    self.res.display()
+                ))
+            })?;
+        let text = read(&found)?;
+        let document = roxmltree::Document::parse(&text)?;
+        let layer = |tag: &str| -> Result<Option<PreviewLayer>> {
+            document
+                .root_element()
+                .children()
+                .find(|node| node.has_tag_name(tag))
+                .map(|node| {
+                    self.layer(node)
+                        .map_err(|error| in_file(&found, &format!("<{tag}>"), error))
+                })
+                .transpose()
+        };
+        let missing =
+            |tag: &str| Error::InvalidInput(format!("{}: has no <{tag}> layer", found.display()));
+        Ok(AdaptiveIcon {
+            background: layer("background")?.ok_or_else(|| missing("background"))?,
+            foreground: layer("foreground")?.ok_or_else(|| missing("foreground"))?,
+            monochrome: layer("monochrome")?,
+        })
+    }
+
+    /// A `<background>`, `<foreground>`, `<monochrome>`, or `<inset>`
+    /// element: its `android:drawable`, or the one drawable inside it.
+    fn layer(&self, node: roxmltree::Node) -> Result<PreviewLayer> {
+        match node.attribute((ANDROID, "drawable")) {
+            Some(reference) => self.reference(reference),
+            None => {
+                let inline = node
+                    .children()
+                    .find(roxmltree::Node::is_element)
+                    .ok_or_else(|| Error::InvalidInput("has no drawable".to_owned()))?;
+                self.element(inline)
+            }
+        }
+    }
+
+    /// A drawable written inline or as the root of its own file.
+    fn element(&self, node: roxmltree::Node) -> Result<PreviewLayer> {
+        match node.tag_name().name() {
+            "inset" => {
+                let mut layer = self.layer(node)?;
+                let all = node.attribute((ANDROID, "inset"));
+                for (side, name) in ["insetLeft", "insetTop", "insetRight", "insetBottom"]
+                    .iter()
+                    .enumerate()
+                {
+                    if let Some(value) = node.attribute((ANDROID, *name)).or(all) {
+                        layer.inset[side] = inset_fraction(value)?;
+                    }
+                }
+                Ok(layer)
+            }
+            "vector" => {
+                let drawable = vector_xml::read_node(node, &|value| self.color(value))?;
+                Ok(PreviewLayer::from_source(Source::Vector(drawable)))
+            }
+            "color" => {
+                let value = node.attribute((ANDROID, "color")).ok_or_else(|| {
+                    Error::InvalidInput("<color> has no android:color".to_owned())
+                })?;
+                self.solid(value)
+            }
+            other => Err(Error::InvalidInput(format!(
+                "a <{other}> drawable is not supported by preview; use a vector, an image, a \
+                 color, or an inset of one"
+            ))),
+        }
+    }
+
+    fn reference(&self, reference: &str) -> Result<PreviewLayer> {
+        if reference.starts_with('#') || reference.starts_with("@color/") {
+            return self.solid(reference);
+        }
+        let (kind, name) = reference
+            .strip_prefix('@')
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(kind, _)| matches!(*kind, "drawable" | "mipmap"))
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "cannot preview {reference:?}; a layer must be a @drawable, @mipmap, or \
+                     @color resource or a color"
+                ))
+            })?;
+        let path = self
+            .file(kind, name, &["xml", "png", "webp", "jpg", "jpeg"])
+            .ok_or_else(|| {
+                Error::InvalidInput(format!(
+                    "{reference} does not resolve to a file in {}/{kind}*/",
+                    self.res.display()
+                ))
+            })?;
+        let in_this = |error| in_file(&path, reference, error);
+        if path.extension().is_some_and(|ext| ext == "xml") {
+            let text = read(&path)?;
+            let document = roxmltree::Document::parse(&text).map_err(|e| in_this(e.into()))?;
+            self.element(document.root_element()).map_err(in_this)
+        } else {
+            let data = std::fs::read(&path).map_err(|source| Error::Read {
+                path: path.clone(),
+                source,
+            })?;
+            PreviewLayer::image(&data).map_err(in_this)
+        }
+    }
+
+    fn solid(&self, value: &str) -> Result<PreviewLayer> {
+        let (rgb, alpha) = self.color(value)?;
+        let hex = format!(
+            "#{:02X}{:02X}{:02X}{:02X}",
+            crate::vector::alpha_byte(alpha),
+            rgb.0,
+            rgb.1,
+            rgb.2
+        );
+        Ok(PreviewLayer::vector(&Asset::solid_adaptive_layer(&hex)?))
+    }
+
+    /// Resolve a color literal or a `@color/` reference.
+    fn color(&self, value: &str) -> Result<(Color, f32)> {
+        let mut value = value.trim().to_owned();
+        for _ in 0..MAX_COLOR_REFERENCES {
+            if let Some(color) = vector_xml::color_literal(&value) {
+                return Ok(color);
+            }
+            value = match value.as_str() {
+                "@android:color/white" => "#FFFFFFFF".to_owned(),
+                "@android:color/black" => "#FF000000".to_owned(),
+                "@android:color/transparent" => "#00000000".to_owned(),
+                other => {
+                    let name = other.strip_prefix("@color/").ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "cannot preview color {other:?}; use a #RRGGBB literal or a \
+                             @color/ resource"
+                        ))
+                    })?;
+                    self.colors.get(name).cloned().ok_or_else(|| {
+                        Error::InvalidInput(format!(
+                            "@color/{name} is not declared in {}/values*/",
+                            self.res.display()
+                        ))
+                    })?
+                }
+            };
+        }
+        Err(Error::InvalidInput(format!(
+            "color {value:?} refers to itself"
+        )))
+    }
+}
+
+/// How well a resource folder suits a high-density device on a recent API,
+/// or `None` when it is not a `kind` folder such a device in a light theme
+/// would read. Higher is better.
+type Rank = (u32, u32);
+
+fn rank(dir: &str, kind: &str) -> Option<Rank> {
+    let qualifiers = dir.strip_prefix(kind)?;
+    if !(qualifiers.is_empty() || qualifiers.starts_with('-')) {
+        return None;
+    }
+    let (mut density, mut version) = (160, 0);
+    for qualifier in qualifiers.split('-').skip(1) {
+        density = match qualifier {
+            "anydpi" => 1000,
+            "xxxhdpi" => 640,
+            "xxhdpi" => 480,
+            "xhdpi" => 320,
+            "hdpi" => 240,
+            "mdpi" => 160,
+            "ldpi" => 120,
+            "nodpi" => 100,
+            _ => match qualifier.strip_prefix('v').map(str::parse::<u32>) {
+                Some(Ok(api)) => {
+                    version = api;
+                    density
+                }
+                // Night, locale, orientation, and other qualifiers describe
+                // some other configuration.
+                _ => return None,
+            },
+        };
+    }
+    Some((density, version))
+}
+
+/// An inset as a fraction of the 108dp layer: a percentage, or a dimension
+/// in dp.
+fn inset_fraction(value: &str) -> Result<f32> {
+    let value = value.trim();
+    let parsed = if let Some(percent) = value.strip_suffix('%') {
+        percent.parse::<f32>().ok().map(|percent| percent / 100.0)
+    } else {
+        value
+            .strip_suffix("dp")
+            .or_else(|| value.strip_suffix("dip"))
+            .and_then(|dp| dp.parse::<f32>().ok())
+            .map(|dp| dp / ADAPTIVE_ICON_SIZE)
+    };
+    parsed
+        .filter(|fraction| fraction.is_finite() && (0.0..0.5).contains(fraction))
+        .ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "cannot preview inset {value:?}; use a percentage or a dp dimension"
+            ))
+        })
+}
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn in_file(path: &Path, what: &str, error: Error) -> Error {
+    match error {
+        Error::InvalidInput(message) => {
+            Error::InvalidInput(format!("{} ({what}): {message}", path.display()))
+        }
+        error => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(color: &str) -> PreviewLayer {
+        PreviewLayer::vector(&Asset::solid_adaptive_layer(color).unwrap())
+    }
+
+    /// A 36dp square foreground centered on the layer, in red.
+    fn square() -> PreviewLayer {
+        let asset = crate::convert(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+                <rect x="36" y="36" width="36" height="36" fill="#FF0000"/></svg>"##,
+        )
+        .unwrap();
+        PreviewLayer::vector(&asset)
+    }
+
+    fn icon(monochrome: bool) -> AdaptiveIcon {
+        AdaptiveIcon {
+            background: layer("#0000FF"),
+            foreground: square(),
+            monochrome: monochrome.then(square),
+        }
+    }
+
+    /// The pixel `dx`, `dy` dp from the centre of a masked tile `size` px
+    /// across.
+    fn at(pixmap: &sk::Pixmap, dx: f32, dy: f32) -> sk::ColorU8 {
+        let per_dp = pixmap.width() as f32 / ADAPTIVE_ICON_VISIBLE_DIAMETER;
+        let center = pixmap.width() as f32 / 2.0;
+        let x = (center + dx * per_dp) as u32;
+        let y = (center + dy * per_dp) as u32;
+        pixmap.pixel(x, y).unwrap().demultiply()
+    }
+
+    fn rgba(color: sk::ColorU8) -> (u8, u8, u8, u8) {
+        (color.red(), color.green(), color.blue(), color.alpha())
+    }
+
+    #[test]
+    fn masks_cut_the_visible_area_to_the_launcher_shape() {
+        let icon = icon(false);
+        let circle = icon.tile(Tile::Circle, 144, false).unwrap();
+        let rounded = icon.tile(Tile::RoundedSquare, 144, false).unwrap();
+        let squircle = icon.tile(Tile::Squircle, 144, false).unwrap();
+        // The foreground covers the middle 36dp, over a blue background.
+        assert_eq!(rgba(at(&circle, 0.0, 0.0)), (255, 0, 0, 255));
+        assert_eq!(rgba(at(&circle, 25.0, 0.0)), (0, 0, 255, 255));
+        // 31dp along both axes is 43.8dp out: past the 36dp circle, but
+        // inside the rounded square, whose corners round off only the last
+        // 5.8dp. The squircle bulges less than a square, so it cuts it too.
+        assert_eq!(at(&circle, 31.0, 31.0).alpha(), 0);
+        assert_eq!(rgba(at(&rounded, 31.0, 31.0)), (0, 0, 255, 255));
+        assert_eq!(at(&squircle, 31.0, 31.0).alpha(), 0);
+        // 28dp along both axes, the squircle still shows the background.
+        assert_eq!(rgba(at(&squircle, 28.0, 28.0)), (0, 0, 255, 255));
+        assert_eq!(at(&circle, 28.0, 28.0).alpha(), 0);
+    }
+
+    #[test]
+    fn the_whole_layer_tile_shades_what_masks_cut_away() {
+        let tile = icon(false).tile(Tile::Layer, 144, false).unwrap();
+        assert_eq!(tile.width(), 216, "108dp at the 72dp tile's scale");
+        let inside = tile.pixel(108, 108 - 60).unwrap();
+        let outside = tile.pixel(5, 5).unwrap();
+        assert_eq!(inside.blue(), 255);
+        assert!(
+            outside.blue() < 130 && outside.alpha() == 255,
+            "{outside:?}"
+        );
+    }
+
+    #[test]
+    fn themed_tile_tints_the_monochrome_layer_by_alpha() {
+        let tile = icon(true).tile(Tile::Themed, 144, false).unwrap();
+        let tint = (THEMED_TINT.0, THEMED_TINT.1, THEMED_TINT.2, 255);
+        let background = (
+            THEMED_BACKGROUND.0,
+            THEMED_BACKGROUND.1,
+            THEMED_BACKGROUND.2,
+            255,
+        );
+        assert_eq!(rgba(at(&tile, 0.0, 0.0)), tint);
+        assert_eq!(rgba(at(&tile, 25.0, 0.0)), background);
+        assert_eq!(at(&tile, 31.0, 31.0).alpha(), 0);
+    }
+
+    #[test]
+    fn safe_zone_outlines_the_66dp_circle_only_when_asked() {
+        let icon = icon(false);
+        let plain = icon.tile(Tile::Circle, 192, false).unwrap();
+        let outlined = icon.tile(Tile::Circle, 192, true).unwrap();
+        let on_circle = |pixmap: &sk::Pixmap| {
+            // Somewhere along the dashed circle is drawn in the overlay color.
+            (0..360).any(|degrees| {
+                let angle = (degrees as f32).to_radians();
+                let (dx, dy) = (
+                    ADAPTIVE_ICON_SAFE_RADIUS * angle.cos(),
+                    ADAPTIVE_ICON_SAFE_RADIUS * angle.sin(),
+                );
+                let pixel = at(pixmap, dx, dy);
+                pixel.red() > 200 && pixel.blue() < 120
+            })
+        };
+        assert!(!on_circle(&plain));
+        assert!(on_circle(&outlined));
+        // Inside the safe zone the artwork is untouched.
+        assert_eq!(rgba(at(&outlined, 25.0, 0.0)), (0, 0, 255, 255));
+    }
+
+    #[test]
+    fn sheet_holds_a_themed_tile_only_with_a_monochrome_layer() {
+        let without = icon(false).sheet(96, false).unwrap();
+        let with = icon(true).sheet(96, false).unwrap();
+        assert!(with.width() > without.width());
+        assert_eq!(with.height(), without.height());
+        assert!(icon(false).sheet(8, false).is_err());
+    }
+
+    #[test]
+    fn ranks_the_folder_a_high_density_device_picks() {
+        assert!(rank("mipmap-anydpi-v26", "mipmap") > rank("mipmap-xxxhdpi", "mipmap"));
+        assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-hdpi", "mipmap"));
+        assert!(rank("drawable", "drawable") > rank("drawable-nodpi", "drawable"));
+        assert_eq!(rank("drawable-night", "drawable"), None);
+        assert_eq!(rank("drawables", "drawable"), None);
+        assert_eq!(rank("mipmap-anydpi-v26", "drawable"), None);
+    }
+
+    #[test]
+    fn reads_insets_as_a_fraction_of_the_layer() {
+        assert!((inset_fraction("16.7%").unwrap() - 0.167).abs() < 1e-6);
+        assert!((inset_fraction("18dp").unwrap() - 18.0 / 108.0).abs() < 1e-6);
+        assert!(inset_fraction("@dimen/inset").is_err());
+        assert!(inset_fraction("60%").is_err());
+    }
+}

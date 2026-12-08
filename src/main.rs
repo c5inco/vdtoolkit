@@ -37,6 +37,9 @@ enum Command {
     Optimize(ConvertArgs),
     /// Generate an adaptive launcher icon and its layer drawables.
     Adaptive(AdaptiveArgs),
+    /// Render an adaptive launcher icon to a PNG contact sheet under the
+    /// masks launchers use, and as a themed icon.
+    Preview(PreviewArgs),
     /// Convert SVG files to white 24dp notification icon drawables.
     Notification(NotificationArgs),
     /// Convert SVG files to Compose Kotlin source, as an ImageVector or a
@@ -249,6 +252,80 @@ struct AdaptiveArgs {
     /// Keep readable indentation and line breaks instead of compact XML.
     #[arg(long)]
     pretty: bool,
+}
+
+#[derive(Args)]
+#[command(group(
+    ArgGroup::new("background_layer")
+        .args(["background", "background_color", "background_image"])
+        .conflicts_with("res")
+), group(
+    ArgGroup::new("foreground_layer")
+        .args(["foreground", "foreground_image"])
+        .conflicts_with("res")
+), group(
+    ArgGroup::new("monochrome_layer")
+        .args(["monochrome", "monochrome_image"])
+        .conflicts_with("res")
+))]
+struct PreviewArgs {
+    /// Foreground layer SVG, fitted as `adaptive` fits it.
+    #[arg(long)]
+    foreground: Option<PathBuf>,
+    /// Foreground layer as a PNG or WebP, drawn over the whole layer.
+    #[arg(long, value_name = "IMAGE")]
+    foreground_image: Option<PathBuf>,
+    /// Background layer SVG, scaled onto the whole 108dp layer.
+    #[arg(long)]
+    background: Option<PathBuf>,
+    /// How a background SVG is scaled onto the 108dp layer, as for
+    /// `adaptive`: `cover`, the default, or `contain`.
+    #[arg(long, value_enum, value_name = "MODE", conflicts_with = "res")]
+    background_fit: Option<FitModeArg>,
+    /// Background layer as a PNG, WebP, or JPEG, drawn over the whole layer.
+    #[arg(long, value_name = "IMAGE")]
+    background_image: Option<PathBuf>,
+    /// Solid background color as #RRGGBB or #AARRGGBB.
+    #[arg(long, value_name = "COLOR")]
+    background_color: Option<String>,
+    /// Monochrome layer SVG, which the themed tile tints. Without one the
+    /// sheet has no themed tile.
+    #[arg(long)]
+    monochrome: Option<PathBuf>,
+    /// Monochrome layer as a PNG or WebP.
+    #[arg(long, value_name = "IMAGE")]
+    monochrome_image: Option<PathBuf>,
+    /// Size in dp of the centered square that the foreground and monochrome
+    /// artwork is scaled to fit, as for `adaptive`. Defaults to 108.
+    #[arg(long, conflicts_with = "res")]
+    fit: Option<f32>,
+    /// Read the icon from an Android `res/` directory instead of from layer
+    /// files: `mipmap-anydpi-v26/<name>.xml` and the drawables, images, and
+    /// colors it refers to, as `adaptive` or Android Studio writes them.
+    #[arg(long, value_name = "RES_DIR")]
+    res: Option<PathBuf>,
+    /// Resource name of the icon to read from --res, such as
+    /// ic_launcher_round. Defaults to ic_launcher.
+    #[arg(long, requires = "res")]
+    name: Option<String>,
+    /// Pixels across each masked icon. 192 is how large a launcher draws a
+    /// 48dp icon on an xxxhdpi screen; the whole-layer tile is half as large
+    /// again.
+    #[arg(long, value_name = "PX", default_value_t = vdtoolkit::PREVIEW_ICON_PIXELS)]
+    size: u32,
+    /// Outline the 66dp safe-zone circle on every tile, the area Android asks
+    /// key content to stay inside.
+    #[arg(long)]
+    safe_zone: bool,
+    /// PNG file to write the contact sheet to.
+    #[arg(short, long, value_name = "PNG")]
+    output: PathBuf,
+    /// Reject SVGs that require safe normalization.
+    #[arg(long)]
+    strict: bool,
+    /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
+    #[arg(long)]
+    allow_approximate: bool,
 }
 
 #[derive(Args)]
@@ -498,6 +575,7 @@ fn normalized_args() -> Vec<OsString> {
                     | "inspect"
                     | "optimize"
                     | "adaptive"
+                    | "preview"
                     | "notification"
                     | "compose"
                     | "guide"
@@ -518,6 +596,7 @@ fn run(cli: Cli) -> Result<Outcome> {
         Command::Check(args) => report(args, false),
         Command::Inspect(args) => report(args, true),
         Command::Adaptive(args) => adaptive(args),
+        Command::Preview(args) => preview(args),
         Command::Notification(args) => notification(args),
         Command::Compose(args) => compose(args),
         Command::Guide(args) => {
@@ -816,46 +895,13 @@ fn print_diagnostics(input: &Path, diagnostics: &[Diagnostic], notes: &[&str]) {
 
 fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
     validate_resource_name(&args.name)?;
-    // --fit places vector artwork. A raster layer is copied, never resampled,
-    // so there is nothing for it to place.
-    if (args.fit.is_some() || matches!(args.fit_to, Some(FitToArg::Content)))
-        && args.foreground.is_none()
-        && args.monochrome.is_none()
-    {
-        let (flag, remedy) = if args.fit.is_some() {
-            ("--fit", "inside the 66dp safe zone")
-        } else {
-            ("--fit-to", "centered")
-        };
-        return Err(Error::InvalidInput(format!(
-            "{flag} places vector artwork, and vdt cannot scale a raster layer without resampling \
-             it; draw the image with its artwork already {remedy}"
-        )));
-    }
-    let fit = args.fit.unwrap_or(vdtoolkit::ADAPTIVE_ICON_SIZE);
-    if !(fit > 0.0 && fit <= vdtoolkit::ADAPTIVE_ICON_SIZE) {
-        return Err(Error::InvalidInput(format!(
-            "--fit must be between 0 and {} dp, got {fit}",
-            vdtoolkit::ADAPTIVE_ICON_SIZE
-        )));
-    }
-    if matches!(args.fit_to, Some(FitToArg::Content))
-        && (args.foreground_image.is_some() || args.monochrome_image.is_some())
-    {
-        // A raster layer is copied unchanged, so it cannot follow the SVG
-        // layer that --fit-to content moves, and the two would stop lining up.
-        return Err(Error::InvalidInput(
-            "--fit-to content moves the SVG layers, and vdt cannot move a raster layer to \
-             match; pass the foreground and monochrome both as SVGs, or keep --fit-to viewbox"
-                .to_owned(),
-        ));
-    }
-    if args.background_fit.is_some() && args.background.is_none() {
-        return Err(Error::InvalidInput(
-            "--background-fit applies to --background, which is the only background vdt places"
-                .to_owned(),
-        ));
-    }
+    let fit = foreground_fit(
+        args.fit,
+        args.fit_to,
+        args.foreground.is_some() || args.monochrome.is_some(),
+        args.foreground_image.is_some() || args.monochrome_image.is_some(),
+    )?;
+    check_background_fit(args.background_fit, args.background.as_deref())?;
     if args.foreground_image.is_some() && args.legacy {
         return Err(Error::InvalidInput(
             "--legacy composes the foreground into a vector icon, which it cannot do for \
@@ -877,6 +923,10 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
         .as_deref()
         .map(normalize_color)
         .transpose()?;
+    let conversion = Conversion {
+        strict: args.strict,
+        allow_approximate: args.allow_approximate,
+    };
     let drawable_dir = args.output.join("drawable-anydpi");
     let mipmap_dir = args.output.join("mipmap-anydpi-v26");
 
@@ -893,14 +943,14 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
     // SVGs are converted before either is placed, because under
     // --fit-to content they share one placement.
     let foreground_svg = match &args.foreground {
-        Some(path) => match convert_layer(&args, path, "--foreground-image") {
+        Some(path) => match convert_layer(conversion, path, "--foreground-image") {
             Some(asset) => Some((path, asset)),
             None => return Ok(Outcome::Failed),
         },
         None => None,
     };
     let monochrome_svg = match &args.monochrome {
-        Some(path) => match convert_layer(&args, path, "--monochrome-image") {
+        Some(path) => match convert_layer(conversion, path, "--monochrome-image") {
             Some(asset) => Some((path, asset)),
             None => return Ok(Outcome::Failed),
         },
@@ -941,15 +991,9 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
     {
         (Some(path), _, _) => {
             let Some(layer) = adaptive_layer(
-                &args,
+                conversion,
                 path,
-                Fit {
-                    mode: args.background_fit.map_or(
-                        IconKind::AdaptiveBackground.default_fit().mode,
-                        FitMode::from,
-                    ),
-                    ..IconKind::AdaptiveBackground.default_fit()
-                },
+                background_fit(args.background_fit),
                 IconKind::AdaptiveBackground,
                 "--background-image",
             ) else {
@@ -1402,6 +1446,187 @@ fn refers_to(text: &str, reference: &str) -> bool {
         })
 }
 
+/// The `--fit` foreground and monochrome vector artwork is placed with,
+/// after checking it and `--fit-to` against the layers given: `vector` when
+/// a foreground or monochrome SVG is given, `raster` when such an image is.
+fn foreground_fit(
+    fit: Option<f32>,
+    fit_to: Option<FitToArg>,
+    vector: bool,
+    raster: bool,
+) -> Result<f32> {
+    let to_content = matches!(fit_to, Some(FitToArg::Content));
+    // --fit places vector artwork. A raster layer is copied, never resampled,
+    // so there is nothing for it to place.
+    if (fit.is_some() || to_content) && !vector {
+        let (flag, remedy) = if fit.is_some() {
+            ("--fit", "inside the 66dp safe zone")
+        } else {
+            ("--fit-to", "centered")
+        };
+        return Err(Error::InvalidInput(format!(
+            "{flag} places vector artwork, and vdt cannot scale a raster layer without resampling \
+             it; draw the image with its artwork already {remedy}"
+        )));
+    }
+    let fit = fit.unwrap_or(vdtoolkit::ADAPTIVE_ICON_SIZE);
+    if !(fit > 0.0 && fit <= vdtoolkit::ADAPTIVE_ICON_SIZE) {
+        return Err(Error::InvalidInput(format!(
+            "--fit must be between 0 and {} dp, got {fit}",
+            vdtoolkit::ADAPTIVE_ICON_SIZE
+        )));
+    }
+    if to_content && raster {
+        // A raster layer is copied unchanged, so it cannot follow the SVG
+        // layer that --fit-to content moves, and the two would stop lining up.
+        return Err(Error::InvalidInput(
+            "--fit-to content moves the SVG layers, and vdt cannot move a raster layer to \
+             match; pass the foreground and monochrome both as SVGs, or keep --fit-to viewbox"
+                .to_owned(),
+        ));
+    }
+    Ok(fit)
+}
+
+fn check_background_fit(mode: Option<FitModeArg>, background: Option<&Path>) -> Result<()> {
+    if mode.is_some() && background.is_none() {
+        return Err(Error::InvalidInput(
+            "--background-fit applies to --background, which is the only background vdt places"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// The fit a background SVG is placed with.
+fn background_fit(mode: Option<FitModeArg>) -> Fit {
+    Fit {
+        mode: mode.map_or(
+            IconKind::AdaptiveBackground.default_fit().mode,
+            FitMode::from,
+        ),
+        ..IconKind::AdaptiveBackground.default_fit()
+    }
+}
+
+/// Render an adaptive icon, from layer files or from a `res/` directory, to a
+/// PNG contact sheet.
+fn preview(args: PreviewArgs) -> Result<Outcome> {
+    let icon = match &args.res {
+        Some(res) => {
+            let name = args.name.as_deref().unwrap_or("ic_launcher");
+            validate_resource_name(name)?;
+            vdtoolkit::AdaptiveIcon::read(res, name)?
+        }
+        None => match preview_layers(&args)? {
+            Some(icon) => icon,
+            None => return Ok(Outcome::Failed),
+        },
+    };
+    if icon.monochrome.is_none() {
+        eprintln!(
+            "note: no monochrome layer, so themed launchers show the icon untinted; the sheet \
+             has no themed tile"
+        );
+    }
+    write_file(&args.output, icon.preview_png(args.size, args.safe_zone)?)?;
+    println!("{}", args.output.display());
+    Ok(Outcome::Passed)
+}
+
+/// Convert and place the layers given as files, as `adaptive` would, printing
+/// their findings. `None` when a layer SVG failed, which is reported.
+fn preview_layers(args: &PreviewArgs) -> Result<Option<vdtoolkit::AdaptiveIcon>> {
+    use vdtoolkit::{LayerKind, PreviewLayer};
+    if args.foreground.is_none() && args.foreground_image.is_none() {
+        return Err(Error::InvalidInput(
+            "preview needs --foreground or --foreground-image, or --res to read an icon already \
+             in a res/ directory"
+                .to_owned(),
+        ));
+    }
+    if args.background.is_none()
+        && args.background_color.is_none()
+        && args.background_image.is_none()
+    {
+        return Err(Error::InvalidInput(
+            "preview needs --background, --background-color, or --background-image".to_owned(),
+        ));
+    }
+    let fit = foreground_fit(
+        args.fit,
+        None,
+        args.foreground.is_some() || args.monochrome.is_some(),
+        false,
+    )?;
+    check_background_fit(args.background_fit, args.background.as_deref())?;
+    let conversion = Conversion {
+        strict: args.strict,
+        allow_approximate: args.allow_approximate,
+    };
+    let vector = |path: &Path, fit: Fit, kind: IconKind, image_flag: &str| {
+        adaptive_layer(conversion, path, fit, kind, image_flag)
+            .map(|asset| PreviewLayer::vector(&asset))
+    };
+    let image = |path: &Path, kind: LayerKind| -> Result<PreviewLayer> {
+        let data = std::fs::read(path).map_err(|source| Error::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        let (_, diagnostics) = vdtoolkit::analyze_layer_image(&data, kind)?;
+        print_diagnostics(path, &diagnostics, &[]);
+        PreviewLayer::image(&data)
+    };
+    let foreground = match (&args.foreground, &args.foreground_image) {
+        (Some(path), _) => vector(
+            path,
+            Fit::contain(fit),
+            IconKind::AdaptiveForeground,
+            "--foreground-image",
+        ),
+        (None, Some(path)) => Some(image(path, LayerKind::Foreground)?),
+        (None, None) => unreachable!("checked above"),
+    };
+    let background = match (
+        &args.background,
+        &args.background_image,
+        &args.background_color,
+    ) {
+        (Some(path), _, _) => vector(
+            path,
+            background_fit(args.background_fit),
+            IconKind::AdaptiveBackground,
+            "--background-image",
+        ),
+        (None, Some(path), _) => Some(image(path, LayerKind::Background)?),
+        (None, None, Some(color)) => Some(PreviewLayer::vector(
+            &vdtoolkit::Asset::solid_adaptive_layer(&normalize_color(color)?)?,
+        )),
+        (None, None, None) => unreachable!("checked above"),
+    };
+    let monochrome = match (&args.monochrome, &args.monochrome_image) {
+        (Some(path), _) => vector(
+            path,
+            Fit::contain(fit),
+            IconKind::AdaptiveForeground,
+            "--monochrome-image",
+        )
+        .map(Some),
+        (None, Some(path)) => Some(Some(image(path, LayerKind::Foreground)?)),
+        (None, None) => Some(None),
+    };
+    let (Some(foreground), Some(background), Some(monochrome)) =
+        (foreground, background, monochrome)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(vdtoolkit::AdaptiveIcon {
+        background,
+        foreground,
+        monochrome,
+    }))
+}
+
 /// Serialize a drawable, shortening its numbers first when asked.
 ///
 /// The asset itself stays exact: the legacy icon is composed from the fitted
@@ -1511,10 +1736,17 @@ fn raster_layer(
     ))
 }
 
+/// How strictly `adaptive` and `preview` convert their layer SVGs.
+#[derive(Clone, Copy)]
+struct Conversion {
+    strict: bool,
+    allow_approximate: bool,
+}
+
 /// Convert and fit one layer as `kind`, printing its findings, or report the
 /// failure with its path and return `None`.
 fn adaptive_layer(
-    args: &AdaptiveArgs,
+    args: Conversion,
     input: &Path,
     fit: Fit,
     kind: IconKind,
@@ -1525,7 +1757,7 @@ fn adaptive_layer(
 
 /// Convert one layer SVG, or report the failure with its path and return
 /// `None`.
-fn convert_layer(args: &AdaptiveArgs, input: &Path, image_flag: &str) -> Option<Asset> {
+fn convert_layer(args: Conversion, input: &Path, image_flag: &str) -> Option<Asset> {
     let layer = || -> Result<Asset> {
         let asset = vdtoolkit::convert_file_with_options(input, args.allow_approximate).map_err(
             |error| match error {

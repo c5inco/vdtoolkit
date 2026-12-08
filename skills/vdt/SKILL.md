@@ -135,6 +135,8 @@ inspect again.
 ## Rules
 
 - Inspect before you generate, with the options you will generate with.
+- For a launcher icon, render it with `vdt preview` and look at the PNG
+  instead of converting the XML back or starting an emulator to check it.
 - Changing options, such as the `--fit` a diagnostic suggests, is yours to
   do. For a launcher icon whose art is off-centre in its viewBox (`VDT028`),
   use `--fit-to content` rather than editing the viewBox, unless the offset

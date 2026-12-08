@@ -23,8 +23,14 @@ pub(crate) fn render(drawable: &VectorDrawable, width: u32, height: u32) -> Opti
         width as f32 / drawable.viewport_width,
         height as f32 / drawable.viewport_height,
     );
-    draw_nodes(&mut pixmap, &drawable.children, transform, None);
+    draw(&mut pixmap, drawable, transform);
     Some(pixmap)
+}
+
+/// Draw `drawable` onto `pixmap`, with `transform` mapping viewport units to
+/// pixels.
+pub(crate) fn draw(pixmap: &mut sk::Pixmap, drawable: &VectorDrawable, transform: sk::Transform) {
+    draw_nodes(pixmap, &drawable.children, transform, None);
 }
 
 /// Draw nodes in order. A `<clip-path>` narrows the clip for the siblings
@@ -467,7 +473,7 @@ fn shader(paint: &Paint, alpha: f32) -> Option<sk::Shader<'static>> {
     Some(shader)
 }
 
-fn build(data: &PathData) -> Option<sk::Path> {
+pub(crate) fn build(data: &PathData) -> Option<sk::Path> {
     let mut builder = sk::PathBuilder::new();
     for command in &data.0 {
         match *command {

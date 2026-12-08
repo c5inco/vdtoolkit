@@ -43,7 +43,8 @@ than one clip, and a `VDT004` note names which. If that is above the module's
 ## Options that change what converts
 
 - `--strict` accepts only `exact`, rejecting files that need safe
-  normalization (`VDT011`). Do not pass it unless the user asks.
+  normalization (`VDT011`) or convert only approximately. Do not pass it
+  unless the user asks.
 - `--allow-approximate` accepts `approximate` lowering; today that is
   centering a radial gradient's off-center focal point (`VDT003`). The result
   looks different from the SVG, so tell the user before you rely on it.

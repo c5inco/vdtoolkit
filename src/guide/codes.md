@@ -6,7 +6,8 @@ Error. A `<mask>` that is not a single fully opaque white shape. VectorDrawable
 has clip paths but no masks: a clip is all or nothing, so a mask that fades
 (alpha or gray), subtracts (black shapes), nests, or carries effects cannot be
 drawn exactly. A mask of one opaque white shape is lowered to a clip path and
-raises no diagnostic.
+raises no error; for drawable and `ImageVector` output it is listed in
+`VDT011`, like other rewrites.
 
 Fix in the artwork: replace the mask with outlined geometry, for example by
 intersecting or subtracting the shapes in the design tool ("flatten",
@@ -94,11 +95,32 @@ Error. An `href` or `url(...)` that points outside the file, including CSS
 
 ## VDT011: normalization required
 
-Info. The SVG uses constructs vdt rewrites without changing what is drawn:
-basic shapes (`rect`, `circle`, ...), `transform`, opacity, `<use>`,
-`<style>`, or a missing `width`/`height` with a viewBox. `compatibility` is
-`exact_with_normalization` and the file converts. Only `--strict` rejects it;
-do not pass `--strict` unless asked.
+Info. The SVG uses constructs vdt rewrites without changing what is drawn, and
+the message lists the ones this file uses: elements and attributes such as
+`<rect>`, `<circle>`, `<use>`, `<style>`, `<mask>`, a nested `<svg>`,
+`transform`, and `opacity`, wherever they appear, unused `<defs>` included;
+missing `width` and `height` on a root `<svg>` that has a viewBox; and a
+transformed linear or radial gradient, or an elliptical radial gradient, on a
+painted path. On its own it makes `compatibility` `exact_with_normalization`,
+which converts; the file can still carry errors that block conversion, and
+`compatibility` says whether it does.
+
+Only `--strict` rejects it, so text output shows it only when it is why
+`--strict` rejects the file, and there it says what to rewrite. JSON output
+always includes it. Do not pass `--strict` unless asked. To pass `--strict`,
+flatten the listed elements and attributes into plain paths with inline paint
+in the design tool, for example with its flatten or outline export options.
+For missing `width` and `height`, which `--size` and `--fit` do not clear, set
+them on the root `<svg>` to the viewBox size, and pass `--size` for a smaller
+drawable, such as `--size 24`, which `convert` uses on its own when the
+viewBox is larger than 200. Declaring a different size scales the drawing,
+which can make a gradient count as transformed. A gradient is transformed when
+anything maps its coordinates: `gradientTransform`, the default
+`objectBoundingBox` units, a transform on the path or its groups, or a viewBox
+other than `0 0 width height`. Removing that mapping by hand means recomputing
+the gradient's coordinates, which is hard to do without changing how it looks,
+and an elliptical radial gradient cannot be made circular at all. For a listed
+gradient, ask the user, or convert without `--strict`.
 
 ## VDT012: unsupported stroke transform
 

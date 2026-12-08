@@ -302,6 +302,7 @@ fn refuses_references_that_leave_res_or_loop() {
     write(
         "drawable/stroked.xml",
         r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:width="24dp" android:height="24dp"
             android:viewportWidth="24" android:viewportHeight="24">
             <path android:pathData="M0,0V24" android:strokeColor="#000"
                 android:strokeWidth="2"/></vector>"##,
@@ -336,9 +337,11 @@ fn refuses_references_that_leave_res_or_loop() {
         stderr.contains("may declare @color/shade"),
         "shaded: {stderr}"
     );
+    write("mipmap-anydpi-v26/nulled.xml", &icon("@null"));
     for (name, expected) in [
+        ("nulled", "cannot preview \"@null\""),
         ("gif", "GIF"),
-        ("lopsided", "stroke"),
+        ("lopsided", "scaled more along one axis"),
         ("probe", "cannot preview color"),
         ("escape", "cannot preview"),
         ("loop", "nest more than"),

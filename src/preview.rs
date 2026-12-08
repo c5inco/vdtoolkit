@@ -21,8 +21,9 @@ use crate::{Asset, Error, Result, bitmap, render};
 /// icon at `xxxhdpi`, which shows the layer's 72dp visible area.
 pub const PREVIEW_ICON_PIXELS: u32 = 192;
 
-/// Pixels a masked icon may be drawn at. The sheet holds five tiles and a
-/// layer half as large again, so the bound keeps a preview under about 100 MB.
+/// Pixels a masked icon may be drawn at. At the largest the sheet and its
+/// tiles take about 100 MB, on top of any image layers, each of which may be
+/// as large as Android will draw.
 pub const PREVIEW_PIXELS: std::ops::RangeInclusive<u32> = 16..=1024;
 
 /// One layer of an adaptive icon, as a launcher draws it: stretched over the
@@ -123,7 +124,8 @@ impl PreviewLayer {
                 0,
                 image.as_ref(),
                 &sk::PixmapPaint {
-                    quality: sk::FilterQuality::Bicubic,
+                    // Android filters a scaled bitmap bilinearly.
+                    quality: sk::FilterQuality::Bilinear,
                     ..sk::PixmapPaint::default()
                 },
                 onto.pre_scale(width / image.width() as f32, height / image.height() as f32),
@@ -528,6 +530,7 @@ impl Resources {
         let mut unreadable = Vec::new();
         for (rank, dir) in values {
             let Ok(files) = std::fs::read_dir(res.join(dir)) else {
+                unreadable.push((rank, res.join(dir)));
                 continue;
             };
             let mut files: Vec<PathBuf> = files
@@ -586,7 +589,9 @@ impl Resources {
                 continue;
             };
             for extension in extensions {
-                let path = self.res.join(dir).join(name).with_extension(extension);
+                // Named in full: a value name may hold a dot, which
+                // with_extension would take for an extension.
+                let path = self.res.join(dir).join(format!("{name}.{extension}"));
                 if path.is_file() {
                     candidates.push((rank, path));
                 }
@@ -672,9 +677,12 @@ impl Resources {
     }
 
     /// A `<background>`, `<foreground>`, `<monochrome>`, or `<inset>`
-    /// element: its `android:drawable`, or the one drawable inside it, drawn
-    /// within `bounds`. `depth` counts the insets and references already
-    /// followed.
+    /// element's drawable, drawn within `bounds`. `depth` counts the insets
+    /// and references already followed.
+    ///
+    /// The two choose differently, as Android does: an adaptive layer takes
+    /// its `android:drawable`, else its first child, while an inset's last
+    /// child replaces its `android:drawable`.
     fn layer(&self, node: roxmltree::Node, depth: usize, bounds: Bounds) -> Result<PreviewLayer> {
         if depth > MAX_DRAWABLE_NESTING {
             return Err(Error::InvalidInput(format!(
@@ -688,16 +696,19 @@ impl Resources {
                 node.tag_name().name()
             )));
         }
-        match node.attribute((ANDROID, "drawable")) {
-            Some(reference) => self.reference(reference, depth + 1, bounds),
-            None => {
-                let inline = node
-                    .children()
-                    // An inset keeps the last of several inline children.
-                    .rfind(roxmltree::Node::is_element)
-                    .ok_or_else(|| Error::InvalidInput("has no drawable".to_owned()))?;
-                self.element(inline, depth + 1, bounds)
+        let mut children = node.children().filter(roxmltree::Node::is_element);
+        let inline = if node.has_tag_name("inset") {
+            children.next_back()
+        } else {
+            children.next()
+        };
+        match (node.attribute((ANDROID, "drawable")), inline) {
+            (Some(reference), None) => self.reference(reference, depth + 1, bounds),
+            (Some(reference), Some(_)) if !node.has_tag_name("inset") => {
+                self.reference(reference, depth + 1, bounds)
             }
+            (_, Some(inline)) => self.element(inline, depth + 1, bounds),
+            (None, None) => Err(Error::InvalidInput("has no drawable".to_owned())),
         }
     }
 
@@ -754,10 +765,6 @@ impl Resources {
     }
 
     fn reference(&self, reference: &str, depth: usize, bounds: Bounds) -> Result<PreviewLayer> {
-        // @null draws nothing.
-        if reference == "@null" {
-            return Ok(self.solid("#00000000")?.within(bounds));
-        }
         if reference.starts_with('#')
             || reference.starts_with("@color/")
             || reference.starts_with("@android:color/")
@@ -1196,6 +1203,15 @@ mod tests {
         );
         let icon = AdaptiveIcon::read(res.path(), "ic_launcher").unwrap();
         assert_eq!(icon.foreground.inset, [(27.0 + 9.0) / 108.0; 4]);
+
+        // An inset's inline child replaces its android:drawable.
+        xml(
+            "drawable/inner.xml",
+            r##"<inset xmlns:android="http://schemas.android.com/apk/res/android"
+                android:drawable="@drawable/missing" android:inset="0%">
+                <color android:color="#FF0000"/></inset>"##,
+        );
+        assert!(AdaptiveIcon::read(res.path(), "ic_launcher").is_ok());
 
         // A one-sided 60% inset is valid; 60% on both sides leaves nothing.
         xml(

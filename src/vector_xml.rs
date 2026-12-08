@@ -55,9 +55,11 @@ pub(crate) fn read_node(root: Node, aspect: f32, color: &ColorResolver) -> Resul
         number(name, value.trim_end_matches("dp").trim_end_matches("dip"))
     };
     let (viewport_width, viewport_height) = (size("viewportWidth")?, size("viewportHeight")?);
-    if !(viewport_width > 0.0 && viewport_height > 0.0) {
+    // Android refuses a vector whose size or viewport is not positive.
+    let (width_dp, height_dp) = (size("width")?, size("height")?);
+    if !(viewport_width > 0.0 && viewport_height > 0.0 && width_dp > 0.0 && height_dp > 0.0) {
         return Err(Error::InvalidInput(
-            "<vector> viewport must be larger than zero".to_owned(),
+            "<vector> needs a positive android:width, android:height, and viewport".to_owned(),
         ));
     }
     let mut children = nodes(root, color, 0)?;
@@ -72,8 +74,8 @@ pub(crate) fn read_node(root: Node, aspect: f32, color: &ColorResolver) -> Resul
         children = vec![VectorNode::Group(group)];
     }
     Ok(VectorDrawable {
-        width_dp: size("width").unwrap_or(viewport_width),
-        height_dp: size("height").unwrap_or(viewport_height),
+        width_dp,
+        height_dp,
         viewport_width,
         viewport_height,
         children,
@@ -105,11 +107,11 @@ fn nodes(parent: Node, color: &ColorResolver, depth: usize) -> Result<Vec<Vector
                 group.translate_y = optional(child, "translateY", 0.0)?;
                 out.push(VectorNode::Group(group));
             }
-            "clip-path" => {
-                let mut clip = VectorClip::intersect(path_data(child)?);
-                clip.shapes[0].fill_rule = fill_rule(child)?;
-                out.push(VectorNode::ClipPath(clip));
-            }
+            // A clip path reads only its path data: Android clips by the
+            // nonzero rule whatever fillType says.
+            "clip-path" => out.push(VectorNode::ClipPath(VectorClip::intersect(path_data(
+                child,
+            )?))),
             "path" => out.push(VectorNode::Path(path(child, color)?)),
             other => {
                 return Err(Error::InvalidInput(format!(
@@ -462,35 +464,39 @@ mod tests {
     #[test]
     fn refuses_what_it_would_otherwise_draw_differently() {
         let tinted = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
-            android:viewportWidth="24" android:viewportHeight="24" android:tint="#FFF"/>"##;
+            android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24" android:tint="#FFF"/>"##;
         assert!(read(tinted, &literal).is_err());
         let sweep = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
             xmlns:aapt="http://schemas.android.com/aapt"
-            android:viewportWidth="24" android:viewportHeight="24">
+            android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
             <path android:pathData="M0,0H24V24Z"><aapt:attr name="android:fillColor">
             <gradient android:type="sweep" android:startColor="#000" android:endColor="#FFF"/>
             </aapt:attr></path></vector>"##;
         let error = read(sweep, &literal).unwrap_err().to_string();
         assert!(error.contains("sweep"), "{error}");
         let trimmed = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
-            android:viewportWidth="24" android:viewportHeight="24">
+            android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
             <path android:pathData="M0,0H24" android:strokeColor="#000"
                 android:strokeWidth="2" android:trimPathEnd="0.5"/></vector>"##;
         let error = read(trimmed, &literal).unwrap_err().to_string();
         assert!(error.contains("trimPathEnd"), "{error}");
         let styled = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
-            android:viewportWidth="24" android:viewportHeight="24">
+            android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
             <path style="@style/Mark" android:pathData="M0,0H24V24Z"/></vector>"##;
         let error = read(styled, &literal).unwrap_err().to_string();
         assert!(error.contains("style"), "{error}");
         let flat = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
             xmlns:aapt="http://schemas.android.com/aapt"
-            android:viewportWidth="24" android:viewportHeight="24">
+            android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
             <path android:pathData="M0,0H24V24Z"><aapt:attr name="android:fillColor">
             <gradient android:type="radial" android:startColor="#000" android:endColor="#FFF"/>
             </aapt:attr></path></vector>"##;
         let error = read(flat, &literal).unwrap_err().to_string();
         assert!(error.contains("gradientRadius"), "{error}");
+        let sizeless = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:viewportWidth="24" android:viewportHeight="24"/>"##;
+        let error = read(sizeless, &literal).unwrap_err().to_string();
+        assert!(error.contains("android:width"), "{error}");
     }
 
     #[test]
@@ -502,8 +508,8 @@ mod tests {
                 android:strokeColor="#000" android:strokeWidth="1"/></group></vector>"##
             )
         };
-        let square = r#"android:viewportWidth="24" android:viewportHeight="24""#;
-        let wide = r#"android:viewportWidth="48" android:viewportHeight="24""#;
+        let square = r#"android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24""#;
+        let wide = r#"android:width="48dp" android:height="24dp" android:viewportWidth="48" android:viewportHeight="24""#;
         assert!(read(&vector(square, r#"android:scaleX="2""#), &literal).is_err());
         assert!(read(&vector(wide, ""), &literal).is_err());
         // Rotated or scaled evenly, the stroke keeps one width.
@@ -519,7 +525,7 @@ mod tests {
     fn a_gradient_missing_an_end_color_fades_to_transparent() {
         let xml = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
             xmlns:aapt="http://schemas.android.com/aapt"
-            android:viewportWidth="24" android:viewportHeight="24">
+            android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
             <path android:pathData="M0,0H24V24Z"><aapt:attr name="android:fillColor">
             <gradient android:endX="24" android:startColor="#FF0000"/>
             </aapt:attr></path></vector>"##;
@@ -540,7 +546,7 @@ mod tests {
             format!(
                 r##"<vector xmlns:{prefix}="http://schemas.android.com/apk/res/android"
                 xmlns:aapt="http://schemas.android.com/aapt"
-                {prefix}:viewportWidth="24" {prefix}:viewportHeight="24">
+                {prefix}:width="24dp" {prefix}:height="24dp" {prefix}:viewportWidth="24" {prefix}:viewportHeight="24">
                 <path {prefix}:pathData="M0,0H24V24Z">
                 <aapt:attr name="{prefix}:{attribute}"><gradient {prefix}:endX="24"
                 {prefix}:startColor="#000" {prefix}:endColor="#FFF"/></aapt:attr>
@@ -559,15 +565,15 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_fill_rule_of_a_clip_path() {
+    fn clips_by_the_nonzero_rule_as_android_does() {
         let xml = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
-            android:viewportWidth="24" android:viewportHeight="24">
+            android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
             <clip-path android:pathData="M0,0H24V24H0Z M6,6H18V18H6Z"
                 android:fillType="evenOdd"/></vector>"##;
         let drawable = read(xml, &literal).unwrap();
         let VectorNode::ClipPath(clip) = &drawable.children[0] else {
             panic!("expected a clip path");
         };
-        assert_eq!(clip.shapes[0].fill_rule, FillRule::EvenOdd);
+        assert_eq!(clip.shapes[0].fill_rule, FillRule::NonZero);
     }
 }

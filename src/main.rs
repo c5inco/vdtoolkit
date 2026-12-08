@@ -301,7 +301,9 @@ struct PreviewArgs {
     fit: Option<f32>,
     /// Read the icon from an Android `res/` directory instead of from layer
     /// files: `mipmap-anydpi-v26/<name>.xml` and the drawables, images, and
-    /// colors it refers to, as `adaptive` or Android Studio writes them.
+    /// colors it refers to, as `adaptive` or Android Studio writes them. Each
+    /// resource is the one a high-density phone on the newest Android, in a
+    /// light theme, would pick.
     #[arg(long, value_name = "RES_DIR")]
     res: Option<PathBuf>,
     /// Resource name of the icon to read from --res, such as

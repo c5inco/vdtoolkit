@@ -476,8 +476,9 @@ type Bounds = [f32; 4];
 
 const FULL_LAYER: Bounds = [0.0, 0.0, ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_SIZE];
 
-/// The files a launcher layer can be.
-const LAYER_EXTENSIONS: &[&str] = &["xml", "png", "webp", "jpg", "jpeg"];
+/// The files a launcher layer can be. A nine-patch is found so it can be
+/// refused rather than passed over for another density's file.
+const LAYER_EXTENSIONS: &[&str] = &["xml", "9.png", "png", "webp", "jpg", "jpeg"];
 
 /// How many references a color may pass through before it is a cycle.
 const MAX_COLOR_REFERENCES: usize = 16;
@@ -702,6 +703,11 @@ impl Resources {
             ))
         })?;
         let in_this = |error| in_file(&path, reference, error);
+        if path.to_string_lossy().ends_with(".9.png") {
+            return Err(in_this(Error::InvalidInput(
+                "a nine-patch layer is not supported by preview".to_owned(),
+            )));
+        }
         if path.extension().is_some_and(|ext| ext == "xml") {
             let text = read(&path)?;
             let document = roxmltree::Document::parse(&text).map_err(|e| in_this(e.into()))?;
@@ -796,8 +802,16 @@ fn rank(dir: &str, kind: &str) -> Option<Rank> {
     Some((density, version))
 }
 
-/// An inset in dp: a percentage of `along`, the extent of the bounds it
-/// insets, or a dimension in dp.
+/// How many dp on the 108dp layer one device dp covers.
+///
+/// Android resolves a dimension in device pixels, but a launcher draws the
+/// layer at one and a half times its icon size, not at 108dp: a 48dp icon
+/// shows the layer as 72dp. A fixed inset therefore takes up 108 / 72 times as
+/// much of the layer as its value says.
+const LAYER_DP_PER_DEVICE_DP: f32 = ADAPTIVE_ICON_SIZE / (48.0 * 1.5);
+
+/// An inset in dp on the 108dp layer: a percentage of `along`, the extent of
+/// the bounds it insets, or a device dimension in dp.
 fn inset_dp(value: &str, along: f32) -> Result<f32> {
     let value = value.trim();
     let parsed = if let Some(percent) = value.strip_suffix('%') {
@@ -811,6 +825,7 @@ fn inset_dp(value: &str, along: f32) -> Result<f32> {
             .strip_suffix("dp")
             .or_else(|| value.strip_suffix("dip"))
             .and_then(|dp| dp.parse::<f32>().ok())
+            .map(|dp| dp * LAYER_DP_PER_DEVICE_DP)
             .filter(|dp| (0.0..ADAPTIVE_ICON_SIZE / 2.0).contains(dp))
     };
     parsed.ok_or_else(|| {
@@ -955,11 +970,12 @@ mod tests {
         let icon = AdaptiveIcon::read(res.path(), "ic_launcher").unwrap();
         assert_eq!(icon.foreground.inset, [0.375; 4]);
 
-        // A fixed 9dp inset inside a 25% one keeps its 9dp.
+        // A fixed 6dp inset inside a 25% one keeps its 6dp, which is 9dp of
+        // the layer as a 48dp icon shows it.
         xml(
             "drawable/inner.xml",
             r##"<inset xmlns:android="http://schemas.android.com/apk/res/android"
-                android:drawable="#FF0000" android:inset="9dp"/>"##,
+                android:drawable="#FF0000" android:inset="6dp"/>"##,
         );
         let icon = AdaptiveIcon::read(res.path(), "ic_launcher").unwrap();
         assert_eq!(icon.foreground.inset, [(27.0 + 9.0) / 108.0; 4]);
@@ -1037,7 +1053,8 @@ mod tests {
     #[test]
     fn reads_insets_as_a_share_of_their_bounds_or_fixed_dp() {
         assert!((inset_dp("25%", 54.0).unwrap() - 13.5).abs() < 1e-6);
-        assert!((inset_dp("18dp", 54.0).unwrap() - 18.0).abs() < 1e-6);
+        // A 48dp icon shows the 108dp layer as 72dp.
+        assert!((inset_dp("18dp", 54.0).unwrap() - 27.0).abs() < 1e-6);
         assert!(inset_dp("@dimen/inset", 108.0).is_err());
         assert!(inset_dp("60%", 108.0).is_err());
     }

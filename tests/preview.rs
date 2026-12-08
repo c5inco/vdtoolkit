@@ -216,7 +216,16 @@ fn refuses_references_that_leave_res_or_loop() {
         r#"<inset xmlns:android="http://schemas.android.com/apk/res/android"
             android:drawable="@drawable/loop_inset" android:inset="1%"/>"#,
     );
-    for (name, expected) in [("escape", "cannot preview"), ("loop", "nest more than")] {
+    // A nine-patch at the density a device picks is refused, not passed over
+    // for another density's plain PNG.
+    write("mipmap-anydpi-v26/patch.xml", &icon("@mipmap/mark"));
+    write("mipmap-xxxhdpi/mark.9.png", "");
+    write("mipmap-mdpi/mark.png", "");
+    for (name, expected) in [
+        ("escape", "cannot preview"),
+        ("loop", "nest more than"),
+        ("patch", "nine-patch"),
+    ] {
         let output = vdt(
             &["preview", "--res", "res", "--name", name, "-o", "a.png"],
             temp.path(),

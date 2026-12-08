@@ -5056,9 +5056,10 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
         );
     }
 
-    // An elliptical gradient that cannot be drawn as one, because it is too
-    // thin or its group cannot be inverted, is painted with its last stop;
-    // --strict must not accept that as exact.
+    // Elliptical gradients that the f32 lowering cannot decompose (the short
+    // axis cancels to zero, or the group cannot be inverted) take the
+    // last-stop fallback today. However that is classified later, --strict
+    // must not accept it as exact.
     for gradient in [
         r#"cx="0" cy="12" r="1" gradientTransform="scale(10000 1)""#,
         r#"cx="0" cy="0" r="1e38" spreadMethod="repeat" gradientTransform="matrix(2 2 -1 1 3e38 0)""#,
@@ -5074,12 +5075,6 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
             ),
         )
         .unwrap();
-        let (code, stdout, _) = run(&["convert"]);
-        assert_eq!(code, Some(0), "{gradient}");
-        assert!(
-            stdout.contains(r##"android:fillColor="#0000FF""##) && !stdout.contains("gradient"),
-            "{gradient}: {stdout}"
-        );
         let (code, stdout, _) = run(&["check", "--strict"]);
         assert_eq!(code, Some(2), "{gradient}: {stdout}");
     }

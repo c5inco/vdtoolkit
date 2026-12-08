@@ -314,7 +314,14 @@ struct PreviewArgs {
     /// Pixels across each masked icon. 192 is how large a launcher draws a
     /// 48dp icon on an xxxhdpi screen; the whole-layer tile is half as large
     /// again.
-    #[arg(long, value_name = "PX", default_value_t = vdtoolkit::PREVIEW_ICON_PIXELS)]
+    #[arg(
+        long,
+        value_name = "PX",
+        default_value_t = vdtoolkit::PREVIEW_ICON_PIXELS,
+        value_parser = clap::value_parser!(u32).range(
+            i64::from(*vdtoolkit::PREVIEW_PIXELS.start())..=i64::from(*vdtoolkit::PREVIEW_PIXELS.end())
+        )
+    )]
     size: u32,
     /// Outline the 66dp safe-zone circle on every tile, the area Android asks
     /// key content to stay inside.

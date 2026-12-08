@@ -122,9 +122,9 @@ fn nodes(parent: Node, color: &ColorResolver, depth: usize) -> Result<Vec<Vector
 }
 
 /// Refuse a stroke that is scaled more along one axis than the other: by
-/// groups, or by a viewport stretched over bounds of another aspect. Android strokes it at one width, the smaller
-/// viewport scale times what the groups do to area, where the renderer would
-/// stretch the stroke with the path.
+/// groups, or by a viewport stretched over bounds of another aspect. Android
+/// strokes it at one width, the smaller viewport scale times what the groups
+/// do to area, where the renderer would stretch the stroke with the path.
 fn check_strokes(
     nodes: &[VectorNode],
     transform: tiny_skia::Transform,
@@ -166,6 +166,18 @@ fn fill_rule(node: Node) -> Result<FillRule> {
 }
 
 fn path(node: Node, color: &ColorResolver) -> Result<VectorPath> {
+    // An inline attribute preview does not read would be left out.
+    if let Some(child) = node.children().find(|child| {
+        child.is_element() && !matches!(inline_attribute(*child), Some("fillColor" | "strokeColor"))
+    }) {
+        return Err(Error::InvalidInput(format!(
+            "<path> holds <{}{}>, which preview cannot read",
+            child.tag_name().name(),
+            child
+                .attribute("name")
+                .map_or(String::new(), |name| format!(" name=\"{name}\""))
+        )));
+    }
     // Trimming draws part of a path, which preview cannot; refuse it rather
     // than draw the whole path.
     for (name, untrimmed) in [
@@ -208,14 +220,23 @@ fn path(node: Node, color: &ColorResolver) -> Result<VectorPath> {
     })
 }
 
+/// The Android attribute an `<aapt:attr>` element sets, such as `fillColor`,
+/// whatever prefix the file binds the Android namespace to. `None` for any
+/// other element.
+fn inline_attribute<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    if node.tag_name().namespace() != Some(AAPT) || node.tag_name().name() != "attr" {
+        return None;
+    }
+    let (prefix, name) = node.attribute("name")?.split_once(':')?;
+    (node.lookup_namespace_uri(Some(prefix)) == Some(ANDROID)).then_some(name)
+}
+
 /// A path's fill or stroke: the paint, and the alpha a solid color carries,
 /// which the drawable multiplies into the path's own alpha.
 fn paint(node: Node, name: &str, color: &ColorResolver) -> Result<(Option<Paint>, f32)> {
-    let inline = node.children().find(|child| {
-        child.tag_name().namespace() == Some(AAPT)
-            && child.tag_name().name() == "attr"
-            && child.attribute("name") == Some(&format!("android:{name}"))
-    });
+    let inline = node
+        .children()
+        .find(|child| inline_attribute(*child) == Some(name));
     if let Some(attr) = inline {
         let gradient = attr
             .children()
@@ -511,6 +532,30 @@ mod tests {
         };
         let alphas: Vec<f32> = gradient.stops.iter().map(|stop| stop.alpha).collect();
         assert_eq!(alphas, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn reads_inline_paint_under_any_prefix_and_refuses_what_it_cannot_read() {
+        let gradient = |prefix: &str, attribute: &str| {
+            format!(
+                r##"<vector xmlns:{prefix}="http://schemas.android.com/apk/res/android"
+                xmlns:aapt="http://schemas.android.com/aapt"
+                {prefix}:viewportWidth="24" {prefix}:viewportHeight="24">
+                <path {prefix}:pathData="M0,0H24V24Z">
+                <aapt:attr name="{prefix}:{attribute}"><gradient {prefix}:endX="24"
+                {prefix}:startColor="#000" {prefix}:endColor="#FFF"/></aapt:attr>
+                </path></vector>"##
+            )
+        };
+        let drawable = read(&gradient("a", "fillColor"), &literal).unwrap();
+        let VectorNode::Path(path) = &drawable.children[0] else {
+            panic!("expected a path");
+        };
+        assert!(matches!(path.fill, Some(Paint::Linear(_))));
+        let error = read(&gradient("android", "tint"), &literal)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("android:tint"), "{error}");
     }
 
     #[test]

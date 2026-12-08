@@ -21,6 +21,10 @@ use crate::{Asset, Error, Result, bitmap, render};
 /// icon at `xxxhdpi`, which shows the layer's 72dp visible area.
 pub const PREVIEW_ICON_PIXELS: u32 = 192;
 
+/// Pixels a masked icon may be drawn at. The sheet holds five tiles and a
+/// layer half as large again, so the bound keeps a preview under about 100 MB.
+pub const PREVIEW_PIXELS: std::ops::RangeInclusive<u32> = 16..=1024;
+
 /// One layer of an adaptive icon, as a launcher draws it: stretched over the
 /// whole 108dp layer, less any inset.
 #[derive(Clone)]
@@ -218,9 +222,11 @@ impl AdaptiveIcon {
     }
 
     fn sheet(&self, size: u32, safe_zone: bool) -> Result<sk::Pixmap> {
-        if !(16..=2048).contains(&size) {
+        if !PREVIEW_PIXELS.contains(&size) {
             return Err(Error::InvalidInput(format!(
-                "preview size must be between 16 and 2048 px, got {size}"
+                "preview size must be between {} and {} px, got {size}",
+                PREVIEW_PIXELS.start(),
+                PREVIEW_PIXELS.end()
             )));
         }
         let tiles: Vec<(Tile, sk::Pixmap)> = self
@@ -639,7 +645,8 @@ impl Resources {
             return Err(not_adaptive());
         }
         let text = read(&found)?;
-        let document = roxmltree::Document::parse(&text)?;
+        let document = roxmltree::Document::parse(&text)
+            .map_err(|error| Error::InvalidInput(format!("{}: {error}", found.display())))?;
         if !document.root_element().has_tag_name("adaptive-icon") {
             return Err(not_adaptive());
         }
@@ -686,7 +693,8 @@ impl Resources {
             None => {
                 let inline = node
                     .children()
-                    .find(roxmltree::Node::is_element)
+                    // An inset keeps the last of several inline children.
+                    .rfind(roxmltree::Node::is_element)
                     .ok_or_else(|| Error::InvalidInput("has no drawable".to_owned()))?;
                 self.element(inline, depth + 1, bounds)
             }
@@ -746,6 +754,10 @@ impl Resources {
     }
 
     fn reference(&self, reference: &str, depth: usize, bounds: Bounds) -> Result<PreviewLayer> {
+        // @null draws nothing.
+        if reference == "@null" {
+            return Ok(self.solid("#00000000")?.within(bounds));
+        }
         if reference.starts_with('#')
             || reference.starts_with("@color/")
             || reference.starts_with("@android:color/")
@@ -820,7 +832,7 @@ impl Resources {
                 other => {
                     let name = other
                         .strip_prefix("@color/")
-                        .filter(|name| crate::is_resource_name(name))
+                        .filter(|name| is_value_name(name))
                         .ok_or_else(|| {
                             Error::InvalidInput(format!(
                                 "cannot preview color {other:?}; use a #RRGGBB literal or a \
@@ -957,6 +969,7 @@ fn rank(dir: &str, kind: &str) -> Option<Rank> {
             "xhdpi" => 320,
             "hdpi" => 240,
             "mdpi" => 160,
+            "tvdpi" => 213,
             "ldpi" => 120,
             _ => match (
                 qualifier.strip_prefix('v').map(str::parse::<u32>),
@@ -991,6 +1004,17 @@ const NODPI: u32 = 0xFFFF;
 /// shows the layer as 72dp. A fixed inset therefore takes up 108 / 72 times as
 /// much of the layer as its value says.
 const LAYER_DP_PER_DEVICE_DP: f32 = ADAPTIVE_ICON_SIZE / (48.0 * 1.5);
+
+/// Whether `name` can be a resource declared in a values file, such as
+/// `colorPrimary`. These names need not be lowercase, but they never hold a
+/// path separator or `..`, which keeps a lookup inside `res/`.
+fn is_value_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && !name.contains("..")
+}
 
 /// An inset in dp on the 108dp layer: a percentage of `along`, the extent of
 /// the bounds it insets, or a device dimension in dp.
@@ -1270,6 +1294,9 @@ mod tests {
         assert_eq!(rank("drawable-night", "drawable"), None);
         assert!(rank("drawable-notnight", "drawable") > rank("drawable-anydpi-v26", "drawable"));
         assert!(rank("drawable-v31", "drawable") > rank("drawable", "drawable"));
+        assert!(mipmap("mipmap-tvdpi") > mipmap("mipmap"));
+        assert!(is_value_name("colorPrimary") && is_value_name("brand.dark"));
+        assert!(!is_value_name("../outside") && !is_value_name("a/b") && !is_value_name("a..b"));
         assert_eq!(rank("drawables", "drawable"), None);
         assert_eq!(rank("mipmap-anydpi-v26", "drawable"), None);
     }

@@ -55,7 +55,7 @@ pub use icon::IconKind;
 #[doc(hidden)]
 pub use notification::{Flattening, NOTIFICATION_ICON_LIVE_AREA, NOTIFICATION_ICON_SIZE};
 #[doc(hidden)]
-pub use preview::{AdaptiveIcon, PREVIEW_ICON_PIXELS, PreviewLayer};
+pub use preview::{AdaptiveIcon, PREVIEW_ICON_PIXELS, PREVIEW_PIXELS, PreviewLayer};
 #[doc(hidden)]
 pub use resource::{is_resource_name, resource_name};
 

@@ -266,7 +266,8 @@ struct ReportArgs {
     /// `--as adaptive-foreground`: `viewbox`, the default, or `content`, the
     /// painted content, as `adaptive --fit-to` places it. `adaptive` centers
     /// a foreground and monochrome on the union of both, so inspecting one
-    /// alone can place it slightly differently when their content differs.
+    /// alone places it differently when their content differs; the findings
+    /// `adaptive` prints are the ones for the shared placement.
     #[arg(long, value_enum, value_name = "TARGET", requires = "as_kind")]
     fit_to: Option<FitToArg>,
     /// Treat safe normalization as incompatible.

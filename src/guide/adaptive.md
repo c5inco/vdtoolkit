@@ -63,9 +63,10 @@ does not count. Do not shift the viewBox by hand.
   around the art no longer counts. Inspect again with `--fit-to content`
   and follow `VDT019`.
 - The foreground and monochrome share one placement, centred on the union of
-  both layers' content, so they stay aligned. Inspect each alone and the
-  placement can differ slightly when their content differs; `adaptive` is
-  what counts.
+  both layers' content, so they stay aligned. When their content differs,
+  inspecting one alone places it differently, possibly much smaller or
+  larger, so read the `VDT019` that `adaptive` prints for the shared
+  placement.
 - Paint outside the viewBox stays hidden, as it is in the SVG. The content
   measured is what the SVG shows, so the layer shows exactly that, centred.
 - A small offset can be deliberate optical centring, such as a play triangle

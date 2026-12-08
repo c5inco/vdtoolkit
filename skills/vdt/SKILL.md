@@ -62,7 +62,8 @@ If `~/.local/bin` is not on `PATH`, prepend it for this session with
 their shell profile; do not edit the profile yourself. Then run
 `vdt --version` again. With Rust 1.85+, building from source also works:
 `cargo install --git https://github.com/c5inco/vdtoolkit --locked`, which
-installs into `~/.cargo/bin`.
+installs into `~/.cargo/bin` (or `$CARGO_HOME/bin`); put that directory on
+`PATH` the same way if `vdt --version` still fails.
 
 ## Reading reports
 
@@ -75,8 +76,9 @@ fitted with `cover` overflows the layer, so its bounds run off the canvas and
 say nothing about centring.) For an SVG that converts, the bounds are in dp on the
 icon's canvas, so compare its left and right margins and its top and bottom
 margins. An SVG that cannot convert is not fitted, so its bounds are in its
-own viewport units. The bounds are of the painted geometry and ignore clip
-paths, so preview clipped artwork before calling it centred. For an adaptive
+own viewport units. The bounds are a first check: they ignore clip paths and
+are clamped to the source viewport before fitting, so preview clipped artwork,
+and artwork that crosses the SVG's viewBox, before calling it centred. For an adaptive
 foreground, `VDT019` also says how far the painted content reaches from the
 centre. For an SVG its suggestion names a `--fit` that keeps it inside the
 safe zone; a PNG or WebP layer is never scaled, so its artwork has to be

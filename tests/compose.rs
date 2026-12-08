@@ -178,9 +178,8 @@ fn compose_writes_group_transforms_that_a_drawable_group_uses() {
 #[test]
 fn compose_leaves_out_a_stroke_that_compose_would_draw_as_a_hairline() {
     // `usvg` drops a `stroke-width="0"` stroke the way SVG renders it, so the
-    // case to guard is a width that `optimize` rounds to zero: a drawable
-    // draws nothing for `android:strokeWidth="0"`, while Compose draws one
-    // pixel of the rasterized vector.
+    // case to guard is a width that `optimize` rounds to zero: SVG draws
+    // nothing for it, while Compose draws one pixel of the rasterized vector.
     let source =
         br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
         <path d="M2 2L22 22" fill="#123456" stroke="#FF0000" stroke-width="0.0004"/>
@@ -192,10 +191,6 @@ fn compose_leaves_out_a_stroke_that_compose_would_draw_as_a_hairline() {
     asset.optimize();
     let optimized = asset.to_kotlin("Tiny", None);
     assert!(!optimized.contains("stroke = "), "{optimized}");
-    assert!(
-        asset.to_xml().contains("android:strokeWidth=\"0\""),
-        "the drawable should keep the stroke the Kotlin leaves out"
-    );
 }
 
 #[test]

@@ -35,7 +35,7 @@ use std::fmt::Write;
 use crate::kotlin::{Body, Parameter, number, path_data_call, path_data_strings};
 use crate::vector::{
     FillRule, LineCap, LineJoin, Paint, PathData, VectorDrawable, VectorGroup, VectorNode,
-    VectorPath,
+    VectorPath, serializes_nonzero,
 };
 
 /// The Kotlin name and package of a generated `ImageVector`.
@@ -187,9 +187,9 @@ impl Body {
         parameters
     }
 
-    /// The arguments of a path's stroke. A stroke of width zero is left out
-    /// rather than written as one: SVG and VectorDrawable draw nothing for it,
-    /// while Compose draws a hairline, one pixel of the rasterized vector.
+    /// The arguments of a path's stroke. A stroke whose width prints as zero is
+    /// left out rather than written as one: SVG draws nothing for it, while
+    /// Compose draws a hairline, one pixel of the rasterized vector.
     fn stroke_parameters(
         &mut self,
         path: &VectorPath,
@@ -197,7 +197,7 @@ impl Body {
         arguments: usize,
     ) -> Vec<Parameter> {
         let mut parameters = Vec::new();
-        if path.stroke_width == 0.0 {
+        if !serializes_nonzero(path.stroke_width) {
             return parameters;
         }
         parameters.push(Parameter::named("stroke", self.brush(paint, arguments)));

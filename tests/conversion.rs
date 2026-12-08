@@ -2051,6 +2051,35 @@ fn content_bounds_use_the_serialized_gradient_alpha() {
 }
 
 #[test]
+fn xml_leaves_out_a_stroke_whose_width_prints_as_zero() {
+    // Android strokes a path whenever its stroke color is not transparent, and
+    // Skia draws a width of zero as a hairline, one pixel wide, where the SVG
+    // draws nothing. A stroke `optimize` rounds to zero, or that SVG already
+    // gives a width of zero, must not reach the drawable.
+    let source =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+        <path d="M2 2L22 22" fill="#123456" stroke="#FF0000" stroke-width="0.0004"/>
+        <path d="M2 22L22 2" fill="#654321" stroke="#00FF00" stroke-width="0"/>
+    </svg>"##;
+    let mut asset = vdtoolkit::convert(source).unwrap();
+    let plain = asset.to_xml();
+    assert!(plain.contains(r#"android:strokeWidth="0.0004""#), "{plain}");
+    assert!(!plain.contains("#00FF00"), "{plain}");
+
+    asset.optimize();
+    let optimized = asset.to_xml();
+    for absent in ["android:strokeWidth", "android:strokeColor"] {
+        assert!(!optimized.contains(absent), "{optimized}");
+    }
+    for fill in ["#123456", "#654321"] {
+        assert!(
+            optimized.contains(&format!(r#"android:fillColor="{fill}""#)),
+            "the fill stays:\n{optimized}"
+        );
+    }
+}
+
+#[test]
 fn content_bounds_use_the_serialized_path_alpha_and_stroke_width() {
     let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
         <path d="M0 0H24V24H0Z" fill="#000" fill-opacity="0.0000004"/>
@@ -2062,7 +2091,7 @@ fn content_bounds_use_the_serialized_path_alpha_and_stroke_width() {
     let xml = asset.to_xml();
     assert!(xml.contains(r#"android:fillAlpha="0""#), "{xml}");
     assert!(xml.contains(r#"android:strokeAlpha="0""#), "{xml}");
-    assert!(xml.contains(r#"android:strokeWidth="0""#), "{xml}");
+    assert!(!xml.contains(r#"android:strokeWidth="0""#), "{xml}");
     let bounds = asset.analysis.metrics.content_bounds.unwrap();
     assert_close(bounds.left, 4.0);
     assert_close(bounds.top, 6.0);

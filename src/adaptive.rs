@@ -264,11 +264,22 @@ pub(crate) fn fit_square(drawable: &mut VectorDrawable, canvas: f32, fit: Fit) -
 ///
 /// The paint is measured from the geometry, shape by shape, so the source's
 /// own clips count and paint they already hide needs no clip, and paint past
-/// the canvas, which the canvas hides, does not either. A hundredth of a dp
-/// on a 108dp layer is the measurement's rounding, not paint anyone could see.
+/// the canvas, which the canvas hides, does not either. A clip narrows by
+/// its box, so paint a clip that is not a rectangle hides in the corners of
+/// its box can still add a clip: one more than needed, never one too few.
+/// A hundredth of a dp on a 108dp layer, a twentieth of a pixel at xxxhdpi,
+/// is the measurement's rounding, not paint anyone could see.
 fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
     let (width, height) = (drawable.viewport_width, drawable.viewport_height);
     let slack = width * 1e-4;
+    // A viewport that covers the canvas leaves the canvas to clip.
+    if viewport.left <= slack
+        && viewport.top <= slack
+        && viewport.right >= width - slack
+        && viewport.bottom >= height - slack
+    {
+        return false;
+    }
     crate::render::painted_boxes(drawable)
         .into_iter()
         .any(|painted| {

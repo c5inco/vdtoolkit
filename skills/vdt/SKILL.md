@@ -75,19 +75,23 @@ $ErrorActionPreference = 'Stop'
 $tag = gh release view --repo c5inco/vdtoolkit --json tagName -q .tagName  # or set it from the releases page
 $f = "vdtoolkit-$tag-x86_64-pc-windows-msvc.tar.gz"
 $base = "https://github.com/c5inco/vdtoolkit/releases/download/$tag"
-Invoke-WebRequest "$base/$f" -OutFile $f
-Invoke-WebRequest "$base/$f.sha256" -OutFile "$f.sha256"
-if ((Get-FileHash $f -Algorithm SHA256).Hash -eq ((Get-Content "$f.sha256") -split '\s+')[0]) {
-  tar -xzf $f
-} else { throw "checksum mismatch for $f" }
+$dir = New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))
+Set-Location $dir
+Invoke-WebRequest "$base/$f" -OutFile $f -UseBasicParsing
+Invoke-WebRequest "$base/$f.sha256" -OutFile "$f.sha256" -UseBasicParsing
+if ((Get-FileHash $f -Algorithm SHA256).Hash -ne ((Get-Content "$f.sha256") -split '\s+')[0]) {
+  throw "checksum mismatch for $f"
+}
+tar -xzf $f
+if ($LASTEXITCODE -ne 0) { throw "could not extract $f" }
 ```
 
-The binary is `vdtoolkit-<tag>-x86_64-pc-windows-msvc\vdt.exe`: move it to a
-directory of the user's choosing, check it with `& "<dir>\vdt.exe" --version`,
-and ask them to add that directory to their user `PATH`; until a new shell
-picks that up, run it by full path. If it will not start because
+The binary is `vdtoolkit-<tag>-x86_64-pc-windows-msvc\vdt.exe` in that fresh
+directory. Move it to a directory of the user's choosing, check it with
+`& "<dir>\vdt.exe" --version`, and ask them to add that directory to their
+user `PATH`; until a new shell picks that up, run it by full path. If it will not start because
 `VCRUNTIME140.dll` is missing, the user needs the Microsoft Visual C++
-Redistributable, or can build from source as below.
+Redistributable; a source build needs it too.
 
 With Rust 1.85+, building from source also works:
 `cargo install --git https://github.com/c5inco/vdtoolkit --locked`, which

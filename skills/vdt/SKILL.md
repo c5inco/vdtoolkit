@@ -30,8 +30,9 @@ If the installed `vdt` has no `guide` command, it predates it: use
 ## If vdt is not installed
 
 On macOS or Linux, first run `"$HOME/.local/bin/vdt" --version` and
-`"${CARGO_HOME:-$HOME/.cargo}/bin/vdt" --version`; on Windows, try
-`%USERPROFILE%\.cargo\bin\vdt.exe` and any directory it was installed to
+`"${CARGO_HOME:-$HOME/.cargo}/bin/vdt" --version`; on Windows, in PowerShell,
+try `& "$env:USERPROFILE\.cargo\bin\vdt.exe" --version` (or under
+`$env:CARGO_HOME\bin` if that is set) and any directory it was installed to
 before. If that works, vdt is only missing from `PATH`: skip to adding the
 directory to `PATH` below.
 
@@ -52,7 +53,8 @@ tag=$(gh release view --repo c5inco/vdtoolkit --json tagName -q .tagName)  # or 
 target=aarch64-apple-darwin  # set to this host's target from the list above (uname -sm)
 name="vdtoolkit-$tag-$target"
 base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
-([ -n "$tag" ] && dir=$(mktemp -d) && cd "$dir" &&
+([ -n "$tag" ] || { echo "set tag=vX.Y.Z from the releases page" >&2; exit 1; }
+  dir=$(mktemp -d) && cd "$dir" &&
   curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256" &&
   shasum -a 256 -c "$name.tar.gz.sha256" &&  # Linux: sha256sum -c
   tar -xzf "$name.tar.gz" && "$name/vdt" --version &&
@@ -63,11 +65,15 @@ If the extracted binary will not start, for example with `GLIBC_... not found`
 on an older Linux, the chain stops before installing it: build from source as
 below instead.
 
-On Windows, download the same two files, then in PowerShell check the archive
-before extracting it with the `tar` that ships with Windows 10 and later:
+On Windows, in PowerShell, download the archive and its checksum, check the
+archive, and extract it with the `tar` that ships with Windows 10 and later:
 
 ```powershell
+$tag = "vX.Y.Z"  # the latest tag on the releases page
 $f = "vdtoolkit-$tag-x86_64-pc-windows-msvc.tar.gz"
+$base = "https://github.com/c5inco/vdtoolkit/releases/download/$tag"
+Invoke-WebRequest "$base/$f" -OutFile $f
+Invoke-WebRequest "$base/$f.sha256" -OutFile "$f.sha256"
 (Get-FileHash $f -Algorithm SHA256).Hash -eq ((Get-Content "$f.sha256") -split '\s+')[0]
 tar -xzf $f   # only if the line above printed True
 ```
@@ -95,9 +101,10 @@ use `jq '.[0].diagnostics'` or `jq '.[].diagnostics'`, not `jq '.diagnostics'`.
 To check that a foreground or notification icon is centred, read
 `metrics.content_bounds` in the `vdt inspect --as ...` report. (A background
 fitted with `cover` can overflow the layer, and its bounds do not account for
-that crop.) For an SVG that converts, the bounds are in dp on the icon's
-canvas, so compare `left` with `viewport_width - right` and `top` with
-`viewport_height - bottom` (not `width`, which is pixels for a raster layer).
+that crop.) For an SVG that converts, and for a PNG or WebP layer, the bounds
+are in dp on the icon's canvas, so compare `left` with
+`viewport_width - right` and `top` with `viewport_height - bottom` (not
+`width`, which is pixels for a raster layer).
 An entry with `error` has no metrics; otherwise `null` bounds mean no painted
 content was measured.
 

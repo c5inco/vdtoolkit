@@ -79,9 +79,11 @@ fn nodes(parent: Node, color: &ColorResolver) -> Result<Vec<VectorNode>> {
                 group.translate_y = optional(child, "translateY", 0.0)?;
                 out.push(VectorNode::Group(group));
             }
-            "clip-path" => out.push(VectorNode::ClipPath(VectorClip::intersect(path_data(
-                child,
-            )?))),
+            "clip-path" => {
+                let mut clip = VectorClip::intersect(path_data(child)?);
+                clip.shapes[0].fill_rule = fill_rule(child)?;
+                out.push(VectorNode::ClipPath(clip));
+            }
             "path" => out.push(VectorNode::Path(path(child, color)?)),
             other => {
                 return Err(Error::InvalidInput(format!(
@@ -93,7 +95,28 @@ fn nodes(parent: Node, color: &ColorResolver) -> Result<Vec<VectorNode>> {
     Ok(out)
 }
 
+fn fill_rule(node: Node) -> Result<FillRule> {
+    match node.attribute((ANDROID, "fillType")) {
+        None | Some("nonZero") => Ok(FillRule::NonZero),
+        Some("evenOdd") => Ok(FillRule::EvenOdd),
+        Some(other) => Err(invalid("fillType", other)),
+    }
+}
+
 fn path(node: Node, color: &ColorResolver) -> Result<VectorPath> {
+    // Trimming draws part of a path, which preview cannot; refuse it rather
+    // than draw the whole path.
+    for (name, untrimmed) in [
+        ("trimPathStart", 0.0),
+        ("trimPathEnd", 1.0),
+        ("trimPathOffset", 0.0),
+    ] {
+        if optional(node, name, untrimmed)? != untrimmed {
+            return Err(Error::InvalidInput(format!(
+                "android:{name} trims a path, which preview cannot draw"
+            )));
+        }
+    }
     let (fill, fill_color_alpha) = paint(node, "fillColor", color)?;
     let (stroke, stroke_color_alpha) = paint(node, "strokeColor", color)?;
     let stroke_width = optional(node, "strokeWidth", 0.0)?;
@@ -101,11 +124,7 @@ fn path(node: Node, color: &ColorResolver) -> Result<VectorPath> {
         path_data: path_data(node)?,
         fill,
         fill_alpha: optional(node, "fillAlpha", 1.0)? * fill_color_alpha,
-        fill_rule: match node.attribute((ANDROID, "fillType")) {
-            None | Some("nonZero") => FillRule::NonZero,
-            Some("evenOdd") => FillRule::EvenOdd,
-            Some(other) => return Err(invalid("fillType", other)),
-        },
+        fill_rule: fill_rule(node)?,
         // Android strokes nothing when the width is zero.
         stroke: stroke.filter(|_| stroke_width > 0.0),
         stroke_alpha: optional(node, "strokeAlpha", 1.0)? * stroke_color_alpha,
@@ -349,5 +368,24 @@ mod tests {
             </aapt:attr></path></vector>"##;
         let error = read(sweep, &literal).unwrap_err().to_string();
         assert!(error.contains("sweep"), "{error}");
+        let trimmed = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:pathData="M0,0H24" android:strokeColor="#000"
+                android:strokeWidth="2" android:trimPathEnd="0.5"/></vector>"##;
+        let error = read(trimmed, &literal).unwrap_err().to_string();
+        assert!(error.contains("trimPathEnd"), "{error}");
+    }
+
+    #[test]
+    fn keeps_the_fill_rule_of_a_clip_path() {
+        let xml = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <clip-path android:pathData="M0,0H24V24H0Z M6,6H18V18H6Z"
+                android:fillType="evenOdd"/></vector>"##;
+        let drawable = read(xml, &literal).unwrap();
+        let VectorNode::ClipPath(clip) = &drawable.children[0] else {
+            panic!("expected a clip path");
+        };
+        assert_eq!(clip.shapes[0].fill_rule, FillRule::EvenOdd);
     }
 }

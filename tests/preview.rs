@@ -113,14 +113,20 @@ fn reads_a_studio_icon_with_an_inset_bitmap_and_a_color_reference() {
                 android:inset="25%"/></foreground>
         </adaptive-icon>"#,
     );
+    // A recent device reads brand from values-v31, never from the night
+    // folder.
     write(
         "values/colors.xml",
-        br#"<resources><color name="brand">#FF6D00</color>
+        br#"<resources><color name="brand">#000000</color>
             <color name="ic_launcher_background">@color/brand</color></resources>"#,
     );
     write(
-        "values-night/colors.xml",
-        br#"<resources><color name="brand">#000000</color></resources>"#,
+        "values-v31/colors.xml",
+        br#"<resources><color name="brand">#FF6D00</color></resources>"#,
+    );
+    write(
+        "values-night-v31/colors.xml",
+        br#"<resources><color name="brand">#00FF00</color></resources>"#,
     );
     // An opaque white square: inset by a quarter on each side, it covers the
     // middle 54dp of the layer.
@@ -175,4 +181,48 @@ fn needs_a_foreground_and_a_background_unless_reading_res() {
     let output = vdt(&["preview", "--res", "missing", "-o", "a.png"], temp.path());
     assert_eq!(output.status.code(), Some(1));
     assert!(!temp.path().join("a.png").exists());
+}
+
+#[test]
+fn refuses_references_that_leave_res_or_loop() {
+    let temp = tempfile::tempdir().unwrap();
+    let res = temp.path().join("res");
+    let write = |path: &str, contents: &str| {
+        let path = res.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    };
+    let icon = |foreground: &str| {
+        format!(
+            r##"<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="#FFFFFF"/>
+            <foreground android:drawable="{foreground}"/></adaptive-icon>"##
+        )
+    };
+    // A vector outside res/ that a path in the reference would reach.
+    fs::write(
+        temp.path().join("outside.xml"),
+        r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:viewportWidth="1" android:viewportHeight="1"/>"##,
+    )
+    .unwrap();
+    write(
+        "mipmap-anydpi-v26/escape.xml",
+        &icon("@drawable/../../outside"),
+    );
+    write("mipmap-anydpi-v26/loop.xml", &icon("@drawable/loop_inset"));
+    write(
+        "drawable/loop_inset.xml",
+        r#"<inset xmlns:android="http://schemas.android.com/apk/res/android"
+            android:drawable="@drawable/loop_inset" android:inset="1%"/>"#,
+    );
+    for (name, expected) in [("escape", "cannot preview"), ("loop", "nest more than")] {
+        let output = vdt(
+            &["preview", "--res", "res", "--name", name, "-o", "a.png"],
+            temp.path(),
+        );
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{name}: {stderr}");
+    }
 }

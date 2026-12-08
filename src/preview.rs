@@ -71,14 +71,36 @@ impl PreviewLayer {
         }
         let onto = transform.pre_translate(left, top);
         match &self.source {
-            Source::Vector(drawable) => render::draw(
-                pixmap,
-                drawable,
-                onto.pre_scale(
-                    width / drawable.viewport_width,
-                    height / drawable.viewport_height,
-                ),
-            ),
+            Source::Vector(drawable) => {
+                // Android draws a vector into a bitmap of its bounds, so
+                // whatever reaches past its viewport is cut off there rather
+                // than painted into an inset's margin.
+                let mut layer = sk::Pixmap::new(pixmap.width(), pixmap.height())
+                    .expect("tile size is non-zero");
+                render::draw(
+                    &mut layer,
+                    drawable,
+                    onto.pre_scale(
+                        width / drawable.viewport_width,
+                        height / drawable.viewport_height,
+                    ),
+                );
+                let bounds = sk::PathBuilder::from_rect(
+                    sk::Rect::from_xywh(0.0, 0.0, width, height).expect("checked non-empty"),
+                );
+                let mut clip =
+                    sk::Mask::new(pixmap.width(), pixmap.height()).expect("tile size is non-zero");
+                clip.fill_path(&bounds, sk::FillRule::Winding, true, onto);
+                layer.apply_mask(&clip);
+                pixmap.draw_pixmap(
+                    0,
+                    0,
+                    layer.as_ref(),
+                    &sk::PixmapPaint::default(),
+                    sk::Transform::identity(),
+                    None,
+                );
+            }
             Source::Image(image) => pixmap.draw_pixmap(
                 0,
                 0,
@@ -285,25 +307,25 @@ impl AdaptiveIcon {
         );
         if tile == Tile::Layer {
             // Shade what every mask cuts away, so the whole layer stays
-            // visible but the part launchers show stands out.
-            let mut outside = sk::PathBuilder::new();
-            outside.push_rect(
-                sk::Rect::from_xywh(0.0, 0.0, pixels as f32, pixels as f32)
-                    .expect("tile size is non-zero"),
-            );
-            let mut shade = outside.finish().expect("a rectangle builds");
-            let circle = mask
-                .clone()
-                .transform(mask_transform)
-                .expect("finite transform");
-            let mut builder = sk::PathBuilder::new();
-            builder.push_path(&shade);
-            builder.push_path(&circle);
-            shade = builder.finish().expect("two closed paths build");
-            pixmap.fill_path(
-                &shade,
-                &paint(Color(0, 0, 0), 0.55),
-                sk::FillRule::EvenOdd,
+            // visible but the part some launcher shows stands out.
+            let mut shown = sk::Mask::new(pixels, pixels).expect("tile size is non-zero");
+            for shape in [Tile::Circle, Tile::Squircle, Tile::RoundedSquare] {
+                shown.fill_path(
+                    &path(shape.mask())?,
+                    sk::FillRule::Winding,
+                    true,
+                    mask_transform,
+                );
+            }
+            shown.invert();
+            let mut shade = sk::Pixmap::new(pixels, pixels).expect("tile size is non-zero");
+            shade.fill(color(Color(0, 0, 0), 0.55));
+            shade.apply_mask(&shown);
+            pixmap.draw_pixmap(
+                0,
+                0,
+                shade.as_ref(),
+                &sk::PixmapPaint::default(),
                 sk::Transform::identity(),
                 None,
             );
@@ -340,6 +362,11 @@ impl AdaptiveIcon {
     /// newer: its layers may be vector drawables, PNG, WebP, or JPEG images,
     /// colors, or insets of any of those.
     pub fn read(res: &Path, name: &str) -> Result<Self> {
+        if !crate::is_resource_name(name) {
+            return Err(Error::InvalidInput(format!(
+                "resource name must match [a-z_][a-z0-9_]* and not be a Java keyword, got {name:?}"
+            )));
+        }
         Resources::new(res)?.adaptive_icon(name)
     }
 }
@@ -426,14 +453,17 @@ struct Resources {
     res: PathBuf,
     /// Every resource folder, by name.
     dirs: Vec<String>,
-    /// Raw `<color>` values by name, from the unqualified `values/` folder
-    /// first and then from any other values folder a phone in a light theme
-    /// would read.
+    /// Raw `<color>` values by name, each from the most specific values
+    /// folder a recent phone in a light theme reads.
     colors: HashMap<String, String>,
 }
 
 /// How many references a color may pass through before it is a cycle.
 const MAX_COLOR_REFERENCES: usize = 16;
+
+/// How many insets and references a layer may pass through before it is a
+/// cycle.
+const MAX_DRAWABLE_NESTING: usize = 16;
 
 impl Resources {
     fn new(res: &Path) -> Result<Self> {
@@ -447,12 +477,14 @@ impl Resources {
             .filter_map(|entry| entry.file_name().into_string().ok())
             .collect();
         dirs.sort();
-        let mut values: Vec<&String> = dirs
+        // The most specific folder a recent device reads wins, such as
+        // values-v31 over values.
+        let mut values: Vec<(Rank, &String)> = dirs
             .iter()
-            .filter(|dir| rank(dir, "values").is_some())
+            .filter_map(|dir| Some((rank(dir, "values")?, dir)))
             .collect();
-        // The unqualified folder is what every other one overrides from.
-        values.sort_by_key(|dir| (dir.as_str() != "values", dir.as_str()));
+        values.sort_by_key(|(rank, dir)| (std::cmp::Reverse(*rank), dir.as_str()));
+        let values = values.into_iter().map(|(_, dir)| dir);
         let mut colors = HashMap::new();
         for dir in values {
             let Ok(files) = std::fs::read_dir(res.join(dir)) else {
@@ -540,7 +572,7 @@ impl Resources {
                 .children()
                 .find(|node| node.has_tag_name(tag))
                 .map(|node| {
-                    self.layer(node)
+                    self.layer(node, 0)
                         .map_err(|error| in_file(&found, &format!("<{tag}>"), error))
                 })
                 .transpose()
@@ -556,33 +588,52 @@ impl Resources {
 
     /// A `<background>`, `<foreground>`, `<monochrome>`, or `<inset>`
     /// element: its `android:drawable`, or the one drawable inside it.
-    fn layer(&self, node: roxmltree::Node) -> Result<PreviewLayer> {
+    /// `depth` counts the insets and references already followed.
+    fn layer(&self, node: roxmltree::Node, depth: usize) -> Result<PreviewLayer> {
+        if depth > MAX_DRAWABLE_NESTING {
+            return Err(Error::InvalidInput(format!(
+                "drawables nest more than {MAX_DRAWABLE_NESTING} deep; is an inset referring \
+                 to itself?"
+            )));
+        }
         match node.attribute((ANDROID, "drawable")) {
-            Some(reference) => self.reference(reference),
+            Some(reference) => self.reference(reference, depth + 1),
             None => {
                 let inline = node
                     .children()
                     .find(roxmltree::Node::is_element)
                     .ok_or_else(|| Error::InvalidInput("has no drawable".to_owned()))?;
-                self.element(inline)
+                self.element(inline, depth + 1)
             }
         }
     }
 
     /// A drawable written inline or as the root of its own file.
-    fn element(&self, node: roxmltree::Node) -> Result<PreviewLayer> {
+    fn element(&self, node: roxmltree::Node, depth: usize) -> Result<PreviewLayer> {
         match node.tag_name().name() {
             "inset" => {
-                let mut layer = self.layer(node)?;
+                let mut layer = self.layer(node, depth)?;
                 let all = node.attribute((ANDROID, "inset"));
+                let mut outer = [0.0; 4];
                 for (side, name) in ["insetLeft", "insetTop", "insetRight", "insetBottom"]
                     .iter()
                     .enumerate()
                 {
                     if let Some(value) = node.attribute((ANDROID, *name)).or(all) {
-                        layer.inset[side] = inset_fraction(value)?;
+                        outer[side] = inset_fraction(value)?;
                     }
                 }
+                // An inset inside an inset is measured from the bounds the
+                // outer one leaves.
+                let width = 1.0 - outer[0] - outer[2];
+                let height = 1.0 - outer[1] - outer[3];
+                let inner = layer.inset;
+                layer.inset = [
+                    outer[0] + width * inner[0],
+                    outer[1] + height * inner[1],
+                    outer[2] + width * inner[2],
+                    outer[3] + height * inner[3],
+                ];
                 Ok(layer)
             }
             "vector" => {
@@ -602,14 +653,16 @@ impl Resources {
         }
     }
 
-    fn reference(&self, reference: &str) -> Result<PreviewLayer> {
+    fn reference(&self, reference: &str, depth: usize) -> Result<PreviewLayer> {
         if reference.starts_with('#') || reference.starts_with("@color/") {
             return self.solid(reference);
         }
         let (kind, name) = reference
             .strip_prefix('@')
             .and_then(|rest| rest.split_once('/'))
-            .filter(|(kind, _)| matches!(*kind, "drawable" | "mipmap"))
+            .filter(|(kind, name)| {
+                matches!(*kind, "drawable" | "mipmap") && crate::is_resource_name(name)
+            })
             .ok_or_else(|| {
                 Error::InvalidInput(format!(
                     "cannot preview {reference:?}; a layer must be a @drawable, @mipmap, or \
@@ -628,7 +681,8 @@ impl Resources {
         if path.extension().is_some_and(|ext| ext == "xml") {
             let text = read(&path)?;
             let document = roxmltree::Document::parse(&text).map_err(|e| in_this(e.into()))?;
-            self.element(document.root_element()).map_err(in_this)
+            self.element(document.root_element(), depth)
+                .map_err(in_this)
         } else {
             let data = std::fs::read(&path).map_err(|source| Error::Read {
                 path: path.clone(),
@@ -827,6 +881,53 @@ mod tests {
             outside.blue() < 130 && outside.alpha() == 255,
             "{outside:?}"
         );
+        // 31dp along both axes from the centre is outside the circle but
+        // inside the rounded square, so some launcher shows it.
+        let corner = tile.pixel(108 + 62, 108 + 62).unwrap();
+        assert_eq!(corner.blue(), 255);
+    }
+
+    #[test]
+    fn a_vector_is_cut_at_its_inset_bounds_and_insets_nest() {
+        // A vector whose path runs past its viewport, inset by a quarter.
+        let overflowing = crate::convert(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+                <rect x="-10" y="-10" width="30" height="30" fill="#FF0000"/></svg>"##,
+        )
+        .unwrap();
+        let mut foreground = PreviewLayer::vector(&overflowing);
+        foreground.inset = [0.25; 4];
+        let icon = AdaptiveIcon {
+            background: layer("#0000FF"),
+            foreground,
+            monochrome: None,
+        };
+        let tile = icon.tile(Tile::Circle, 144, false).unwrap();
+        // The inset leaves the middle 54dp, 27dp either side of the centre.
+        assert_eq!(rgba(at(&tile, 25.0, 0.0)), (255, 0, 0, 255));
+        assert_eq!(rgba(at(&tile, 30.0, 0.0)), (0, 0, 255, 255));
+
+        // An inset of 25% inside one of 25% leaves the middle quarter.
+        let res = tempfile::tempdir().unwrap();
+        let xml = |path: &str, text: &str| {
+            let path = res.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        xml(
+            "mipmap-anydpi-v26/ic_launcher.xml",
+            r##"<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+                <background android:drawable="#0000FF"/>
+                <foreground><inset android:drawable="@drawable/inner" android:inset="25%"/>
+                </foreground></adaptive-icon>"##,
+        );
+        xml(
+            "drawable/inner.xml",
+            r##"<inset xmlns:android="http://schemas.android.com/apk/res/android"
+                android:drawable="#FF0000" android:inset="25%"/>"##,
+        );
+        let icon = AdaptiveIcon::read(res.path(), "ic_launcher").unwrap();
+        assert_eq!(icon.foreground.inset, [0.375; 4]);
     }
 
     #[test]

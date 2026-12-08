@@ -2334,6 +2334,34 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
         107.8,
     );
     assert_eq!(sliver.analysis.metrics.clip_paths, 0);
+    // Nor does paint that ends exactly at the canvas edge.
+    let touching = fitted(
+        r##"<rect x="-64" y="40" width="10" height="20" fill="#000"/>
+        <rect x="10" y="10" width="20" height="20" fill="#000"/>"##,
+        "0 0 108 108",
+        54.0,
+    );
+    assert_eq!(touching.analysis.metrics.clip_paths, 0);
+    // A background letterboxed inside the layer used to fill it with paint
+    // from past its viewport; clipped, it leaves the gaps VDT020 reports.
+    let mut letterboxed = vdtoolkit::convert(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24">
+        <rect x="-40" y="-40" width="128" height="104" fill="#000"/></svg>"##,
+    )
+    .unwrap();
+    letterboxed
+        .to_icon(
+            vdtoolkit::IconKind::AdaptiveBackground,
+            vdtoolkit::Fit::contain(108.0),
+        )
+        .unwrap();
+    assert!(
+        letterboxed
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "VDT020")
+    );
     // A dash's square cap reaches past the viewBox where the solid stroke,
     // beveled at the corner, would not, so dashes are measured as drawn.
     let mut dashed = vdtoolkit::convert_draw(
@@ -2382,6 +2410,15 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
     assert_eq!(
         legacy.analysis.metrics.path_commands,
         written(&legacy.to_xml())
+    );
+    // Both Kotlin writers need a clip before everything it scopes, which the
+    // fold keeps by putting the clip and the foreground in a group.
+    assert!(legacy.to_kotlin("Legacy", None).contains("clipPathData"));
+    assert!(legacy.to_draw_kotlin("Legacy", None).contains("clipPath"));
+    // The fold's group is counted with the layers' own.
+    assert_eq!(
+        legacy.analysis.metrics.groups,
+        background.analysis.metrics.groups + circle.analysis.metrics.groups + 1
     );
     // Over a background of more than one color the keyline must clip both
     // layers, so the foreground's clip is a second one, which needs API 24.

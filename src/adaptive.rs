@@ -284,8 +284,9 @@ fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
             right: painted.right.min(width),
             bottom: painted.bottom.min(height),
         };
-        shown.right >= shown.left
-            && shown.bottom >= shown.top
+        // Paint that only touches the canvas edge paints none of it.
+        shown.right > shown.left
+            && shown.bottom > shown.top
             && (shown.left < viewport.left - slack
                 || shown.top < viewport.top - slack
                 || shown.right > viewport.right + slack
@@ -447,7 +448,7 @@ pub(crate) fn legacy_mapping() -> (f32, f32) {
 /// A foreground whose only clip is the rectangle a fit gives it, over a solid
 /// background, keeps that single clip too: the background is drawn as the
 /// keyline circle itself, and one clip of the circle cut to the rectangle
-/// scopes the foreground.
+/// scopes the foreground, in a group after it.
 ///
 /// Also returns how many path commands the fold changed the drawable by, or
 /// `None` when it did not fold.
@@ -487,9 +488,12 @@ pub(crate) fn legacy_icon(
         let change = (keyline.0.len() as isize - plate.path_data.0.len() as isize)
             + (folded.0.len() as isize - keyline.0.len() as isize - shape.data.0.len() as isize);
         plate.path_data = keyline;
+        // The clip and what it scopes go in a group of their own, because a
+        // clip comes before everything it scopes in Compose's writers.
+        let mut scoped = vec![VectorNode::ClipPath(VectorClip::intersect(folded))];
+        scoped.extend_from_slice(rest);
         let mut children = back.clone();
-        children.push(VectorNode::ClipPath(VectorClip::intersect(folded)));
-        children.extend_from_slice(rest);
+        children.push(VectorNode::Group(VectorGroup::new(scoped)));
         return (
             VectorDrawable {
                 width_dp: LEGACY_ICON_SIZE,

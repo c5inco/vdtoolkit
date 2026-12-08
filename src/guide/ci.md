@@ -18,7 +18,7 @@ an array with one entry per file, so iterate it. Save the report rather than
 piping it, so `check`'s own failures still fail the job:
 
 ```sh
-vdt check res-src/ --as notification --format json > report.json || exit
+vdt check res-src/notifications/ --as notification --fit 20 --format json > report.json || exit
 jq -e '[.[] | .diagnostics[]? | select(.severity == "warning")] | length == 0' report.json
 ```
 

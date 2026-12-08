@@ -41,7 +41,7 @@ verify the checksum before extracting; the chain stops at the first failure:
 
 ```sh
 tag=$(gh release view --repo c5inco/vdtoolkit --json tagName -q .tagName)  # or pick from the releases page
-target=aarch64-apple-darwin
+target=aarch64-apple-darwin  # set to this host's target from the list above (uname -sm)
 name="vdtoolkit-$tag-$target"
 base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
 dir=$(mktemp -d) && cd "$dir" &&
@@ -67,8 +67,10 @@ installs into `~/.cargo/bin`.
 `--format json` prints an array with one entry per file, even for one file:
 use `jq '.[0].diagnostics'` or `jq '.[] | ...'`, not `jq '.diagnostics'`.
 
-To check that artwork is centred, read `metrics.content_bounds` in the
-`vdt inspect --as ...` report: for an SVG that converts, it is in dp on the
+To check that a foreground or notification icon is centred, read
+`metrics.content_bounds` in the `vdt inspect --as ...` report. (A background
+fitted with `cover` overflows the layer, so its bounds run off the canvas and
+say nothing about centring.) For an SVG that converts, the bounds are in dp on the
 icon's canvas, so compare its left and right margins and its top and bottom
 margins. An SVG that cannot convert is not fitted, so its bounds are in its
 own viewport units. The bounds are of the painted geometry and ignore clip

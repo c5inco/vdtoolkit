@@ -89,9 +89,9 @@ if ($LASTEXITCODE -ne 0) { throw "could not extract $f" }
 The binary is `vdtoolkit-<tag>-x86_64-pc-windows-msvc\vdt.exe` in that fresh
 directory. Move it to a directory of the user's choosing, check it with
 `& "<dir>\vdt.exe" --version`, and ask them to add that directory to their
-user `PATH`; until a new shell picks that up, run it by full path. If it will not start because
-`VCRUNTIME140.dll` is missing, the user needs the Microsoft Visual C++
-Redistributable; a source build needs it too.
+user `PATH`; until a new shell picks that up, run it by full path. If it will
+not start because `VCRUNTIME140.dll` is missing, the user needs the Microsoft
+Visual C++ Redistributable; a source build needs it too.
 
 With Rust 1.85+, building from source also works:
 `cargo install --git https://github.com/c5inco/vdtoolkit --locked`, which

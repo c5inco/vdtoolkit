@@ -111,13 +111,14 @@ always includes it. Do not pass `--strict` unless asked. To pass `--strict`,
 flatten the listed elements and attributes into plain paths with inline
 paint in the design tool, for example with its flatten or outline export
 options. For a size taken from the viewBox, set `width` and `height` on the
-root `<svg>` instead. A transformed gradient whose transform only moves,
-rotates, or scales evenly can be made plain by applying the transform to its
-own coordinates, the endpoints of a linear gradient or the center and radius
-of a radial one, in `userSpaceOnUse` units, and removing `gradientTransform`.
-Under a skew or uneven scale that changes the gradient, and an elliptical
-radial gradient cannot be made circular without changing how it looks: ask
-the user, or convert without `--strict`.
+root `<svg>` instead. A gradient is transformed when anything maps its
+coordinates: `gradientTransform`, the default `objectBoundingBox` units, a
+transform on the path or its groups, or a viewBox that differs from the
+size. Writing its coordinates in `userSpaceOnUse` units of the final drawing
+removes that; a linear gradient's axis can always be recomputed exactly, but a
+radial gradient stays exact only while the mapping keeps it circular. An
+elliptical radial gradient cannot be made circular without changing how it
+looks: ask the user, or convert without `--strict`.
 
 ## VDT012: unsupported stroke transform
 

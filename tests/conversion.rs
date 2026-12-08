@@ -5149,6 +5149,241 @@ fn analyze_as_reports_icon_findings_without_a_drawable() {
 }
 
 #[test]
+fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("shapes.svg");
+    // Two transformed rects: each construct is listed once, in source order,
+    // and the first element that needs normalization is the location.
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<path d="M0 0h2v2z"/>
+<rect x="1" width="4" height="4" transform="rotate(10)"/>
+<rect x="6" width="4" height="4" transform="rotate(20)"/>
+<circle cx="12" cy="12" r="3" opacity="0.5"/>
+</svg>"##,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+            .args(args)
+            .arg(&input)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let listed = "uses constructs vdt rewrites without changing the drawing: <rect>, transform, <circle>, opacity";
+
+    // It converts, so the default text report leaves the note out.
+    for command in ["inspect", "check"] {
+        let (code, stdout, _) = run(&[command]);
+        assert_eq!(code, Some(0));
+        assert!(
+            stdout.starts_with("✓ VectorDrawable compatible"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("VDT011"), "{stdout}");
+        assert!(
+            stdout.contains("Compatibility: ExactWithNormalization"),
+            "{stdout}"
+        );
+    }
+
+    // --strict rejects it, so the note says what to rewrite.
+    for command in ["inspect", "check"] {
+        let (code, stdout, _) = run(&[command, "--strict"]);
+        assert_eq!(code, Some(2));
+        assert!(
+            stdout.starts_with("✗ Rejected by --strict: needs normalization"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("VDT011  {listed} (first at rect:3:1)")),
+            "{stdout}"
+        );
+    }
+
+    // JSON always carries it.
+    let (code, stdout, _) = run(&["inspect", "--format", "json"]);
+    assert_eq!(code, Some(0));
+    let entries: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let diagnostic = &entries[0]["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "VDT011");
+    assert_eq!(diagnostic["severity"], "info");
+    assert_eq!(diagnostic["message"], listed);
+
+    // A converting command's --strict error names the same constructs.
+    let (code, stdout, stderr) = run(&["convert", "--strict"]);
+    assert_eq!(code, Some(1));
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.contains(&format!("rejected by --strict ({listed})")),
+        "{stderr}"
+    );
+    for command in [&["compose", "--strict"][..], &["notification", "--strict"]] {
+        let (code, _, stderr) = run(command);
+        assert_eq!(code, Some(1), "{command:?}");
+        assert!(
+            stderr.contains(&format!("rejected by --strict ({listed})")),
+            "{command:?}: {stderr}"
+        );
+    }
+
+    // A directory summary counts what --strict rejects.
+    fs::write(
+        temp.path().join("plain.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0h2v2z"/></svg>"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(["check", "--strict"])
+        .arg(temp.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("1 exact\n"), "{stdout}");
+    assert!(stdout.contains("1 rejected by --strict\n"), "{stdout}");
+
+    // When something else blocks exact conversion, rewriting the listed
+    // constructs would not satisfy --strict, so the note stays out of text.
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<filter id="f"><feGaussianBlur stdDeviation="1"/></filter>
+<rect width="4" height="4" filter="url(#f)"/>
+</svg>"##,
+    )
+    .unwrap();
+    let (code, stdout, _) = run(&["inspect", "--strict"]);
+    assert_eq!(code, Some(2));
+    assert!(stdout.contains("VDT002"), "{stdout}");
+    assert!(!stdout.contains("VDT011"), "{stdout}");
+
+    // An approximate file is rejected for being approximate, even when it
+    // also needs normalization: rewriting the <rect> would not satisfy
+    // --strict, so the note stays in JSON only.
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="12" cy="12" r="10" fx="8" fy="12">
+<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
+<rect x="2" y="2" width="20" height="20" fill="url(#g)"/>
+</svg>"##,
+    )
+    .unwrap();
+    let (_, stdout, _) = run(&["inspect", "--allow-approximate", "--format", "json"]);
+    assert!(stdout.contains("\"VDT011\""), "{stdout}");
+    let (code, stdout, _) = run(&["check", "--strict", "--allow-approximate"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        stdout.starts_with("✗ Rejected by --strict: converts only approximately"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("VDT011"), "{stdout}");
+    let (code, _, stderr) = run(&["convert", "--strict", "--allow-approximate"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains(
+            "converts only approximately and was rejected by --strict (radial gradient focal point"
+        ),
+        "{stderr}"
+    );
+
+    // A stroke cannot hold an elliptical radial gradient, so VDT011 does not
+    // claim it was rewritten.
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs><radialGradient id="g" gradientTransform="scale(1 0.5)">
+<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
+<path d="M2 2h20v20H2z" fill="none" stroke="url(#g)" stroke-width="2"/>
+</svg>"##,
+    )
+    .unwrap();
+    let (code, stdout, _) = run(&["inspect", "--format", "json"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        stdout.contains("elliptical radial gradients on strokes"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("VDT011"), "{stdout}");
+
+    // Gradient rewrites found while lowering are listed by name: a
+    // translated linear gradient, and a radial gradient scaled unevenly.
+    for (gradient, label) in [
+        (
+            r#"<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="10" gradientTransform="translate(2 0)">"#,
+            "transformed gradient",
+        ),
+        (
+            r#"<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="12" cy="12" r="8" gradientTransform="translate(12 12) scale(1 0.5) translate(-12 -12)">"#,
+            "elliptical radial gradient",
+        ),
+    ] {
+        let end = if gradient.starts_with("<linear") {
+            "</linearGradient>"
+        } else {
+            "</radialGradient>"
+        };
+        fs::write(
+            &input,
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs>{gradient}<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/>{end}</defs>
+<path d="M2 2h20v20H2z" fill="url(#g)"/>
+</svg>"##
+            ),
+        )
+        .unwrap();
+        let (code, stdout, _) = run(&["inspect", "--format", "json"]);
+        assert_eq!(code, Some(0));
+        let entries: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(
+            entries[0]["diagnostics"][0]["message"],
+            format!("uses constructs vdt rewrites without changing the drawing: {label}"),
+            "{stdout}"
+        );
+        // Lowering has no source location to give.
+        let (code, stdout, _) = run(&["check", "--strict"]);
+        assert_eq!(code, Some(2));
+        assert!(
+            stdout.contains(&format!(
+                "VDT011  uses constructs vdt rewrites without changing the drawing: {label}\n"
+            )),
+            "{stdout}"
+        );
+    }
+
+    // Elliptical gradients that the f32 lowering cannot decompose (the short
+    // axis cancels to zero, or the group cannot be inverted) take the
+    // last-stop fallback today. However that is classified later, --strict
+    // must not accept it as exact.
+    for gradient in [
+        r#"cx="0" cy="12" r="1" gradientTransform="scale(10000 1)""#,
+        r#"cx="0" cy="0" r="1e38" spreadMethod="repeat" gradientTransform="matrix(2 2 -1 1 3e38 0)""#,
+    ] {
+        fs::write(
+            &input,
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" {gradient}>
+<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
+<path d="M2 2h20v20H2z" fill="url(#g)"/>
+</svg>"##
+            ),
+        )
+        .unwrap();
+        let (code, stdout, _) = run(&["check", "--strict"]);
+        assert_eq!(code, Some(2), "{gradient}: {stdout}");
+    }
+}
+
+#[test]
 fn cli_inspect_as_reports_icon_findings_without_writing() {
     let temp = tempfile::tempdir().unwrap();
     let icons = temp.path().join("icons");

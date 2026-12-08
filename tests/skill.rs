@@ -117,16 +117,23 @@ fn unknown(markdown: &str, known: &BTreeMap<String, BTreeSet<String>>) -> Vec<St
             }
             continue;
         }
-        let (command, rest) = match words.get(1) {
-            Some(word) if known.contains_key(*word) => (*word, &words[2..]),
-            Some(word) if word.starts_with('-') || word.starts_with('<') => ("", &words[1..]),
-            // `vdt icon.svg` is shorthand for `vdt convert icon.svg`.
-            _ => ("convert", &words[1..]),
-        };
-        let accepted = &known[command];
-        for flag in flags(&rest.join(" ")) {
-            if !accepted.contains(&flag) {
-                problems.push(format!("unknown flag {flag} in `{line}`"));
+        // Check each `vdt` command in a shell pipeline or list; the flags of
+        // other programs, such as `| jq -r`, are not vdt's.
+        for words in words
+            .split(|word| matches!(*word, "|" | "||" | "&&" | ";"))
+            .filter(|words| words.first() == Some(&"vdt"))
+        {
+            let (command, rest) = match words.get(1) {
+                Some(word) if known.contains_key(*word) => (*word, &words[2..]),
+                Some(word) if word.starts_with('-') || word.starts_with('<') => ("", &words[1..]),
+                // `vdt icon.svg` is shorthand for `vdt convert icon.svg`.
+                _ => ("convert", &words[1..]),
+            };
+            let accepted = &known[command];
+            for flag in flags(&rest.join(" ")) {
+                if !accepted.contains(&flag) {
+                    problems.push(format!("unknown flag {flag} in `{line}`"));
+                }
             }
         }
     }
@@ -225,6 +232,7 @@ fn every_diagnostic_code_has_an_explanation() {
 fn skill_check_reports_invented_flags() {
     let known = known_flags();
     let markdown = "Run `vdt inspect a.svg --colour red`, then `--bogus`.\n\n\
+                    Chained: `vdt check a/ && vdt inspect a.svg --tint red`.\n\n\
                     ```sh\nvdt adaptive --foreground a.svg \\\n    --size 24 -o res\n\
                     vdt a.svg --fit 20 # shorthand for convert\n```\n";
     assert_eq!(
@@ -232,13 +240,16 @@ fn skill_check_reports_invented_flags() {
         [
             "unknown flag --colour in `vdt inspect a.svg --colour red`",
             "unknown flag --bogus in `--bogus`",
+            "unknown flag --tint in `vdt check a/ && vdt inspect a.svg --tint red`",
             "unknown flag --size in `vdt adaptive --foreground a.svg --size 24 -o res`",
             "unknown flag --fit in `vdt a.svg --fit 20`",
         ]
     );
     assert!(
         unknown(
-            "`vdt --version` and `vdt notification a.svg --fit 20`",
+            "`vdt --version` and `vdt notification a.svg --fit 20` and \
+             `vdt inspect a.svg --format json | jq -r .` and \
+             `vdt check a/ --format json > r.json || jq -e . r.json`",
             &known
         )
         .is_empty()

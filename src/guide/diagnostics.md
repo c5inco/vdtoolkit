@@ -1,6 +1,20 @@
 # vdt guide: diagnostics
 
-`vdt inspect <file> --format json` writes one entry per file:
+`vdt inspect <file> --format json` writes a JSON array with one entry per
+file. It is an array even for a single file, so index it before reading a
+field:
+
+```sh
+vdt inspect logo.svg --format json | jq '.[0].diagnostics'
+vdt inspect logo.svg --format json | jq '.[0].metrics.content_bounds'
+vdt check icons/ --format json | jq -r '.[] | "\(.path): \(.compatibility // .error)"'
+```
+
+These show the report. A pipe's exit status is `jq`'s, so to gate CI on the
+report, see `vdt guide ci`.
+
+Each entry looks like this one, abridged, from
+`vdt inspect logo.svg --as adaptive-foreground --fit 66 --format json`:
 
 ```json
 {
@@ -11,7 +25,7 @@
   "diagnostics": [
     { "code": "VDT019", "severity": "warning", "message": "...", "suggestion": "..." }
   ],
-  "metrics": { "width": 24.0, "height": 24.0, "content_bounds": { "left": 2.0, "top": 2.0, "right": 22.0, "bottom": 22.0 } }
+  "metrics": { "width": 108.0, "height": 108.0, "viewport_width": 108.0, "viewport_height": 108.0, "content_bounds": { "left": 21.0, "top": 21.0, "right": 87.0, "bottom": 87.0 } }
 }
 ```
 
@@ -39,6 +53,9 @@
 - `info` needs no action, except `VDT004` when `minimum_api` is above the
   module's `minSdk`, and `VDT023`, which says part of the background artwork
   was cropped and is worth repeating to the user.
+  `VDT011` lists what vdt normalizes; it matters only under `--strict`, so
+  text output shows it only when it is why `--strict` rejects a file, while
+  JSON always includes it.
 
 Every error and warning carries a `suggestion`; follow it. When the fix is a
 mechanical SVG edit that does not change the look, such as setting a viewBox,

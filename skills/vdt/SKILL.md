@@ -36,20 +36,24 @@ install it, say what you would have generated and leave it to them.
 With their agreement, install a release binary into `~/.local/bin`. Assets
 are named `vdtoolkit-<tag>-<target>.tar.gz`, each with a `.sha256` beside it;
 targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
-`x86_64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. Verify the checksum
-before extracting:
+`x86_64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. On macOS or Linux,
+verify the checksum before extracting; the chain stops at the first failure:
 
 ```sh
 tag=$(gh release view --repo c5inco/vdtoolkit --json tagName -q .tagName)  # or pick from the releases page
 target=aarch64-apple-darwin
 name="vdtoolkit-$tag-$target"
 base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
-dir=$(mktemp -d) && cd "$dir"
-curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256"
-shasum -a 256 -c "$name.tar.gz.sha256"   # or: sha256sum -c; stop if it fails
-tar -xzf "$name.tar.gz"
-mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt
+dir=$(mktemp -d) && cd "$dir" &&
+  curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256" &&
+  shasum -a 256 -c "$name.tar.gz.sha256" &&  # Linux: sha256sum -c
+  tar -xzf "$name.tar.gz" &&
+  mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt
 ```
+
+On Windows the archive holds `vdt.exe`: verify it against the `.sha256` with
+`Get-FileHash -Algorithm SHA256`, put `vdt.exe` in a directory of the user's
+choosing, and ask them to add that directory to `PATH`.
 
 If `~/.local/bin` is not on `PATH`, prepend it for this session with
 `export PATH="$HOME/.local/bin:$PATH"`, and tell the user to add that line to
@@ -64,10 +68,15 @@ installs into `~/.cargo/bin`.
 use `jq '.[0].diagnostics'` or `jq '.[] | ...'`, not `jq '.diagnostics'`.
 
 To check that artwork is centred, read `metrics.content_bounds` in the
-`vdt inspect --as ...` report: on an icon it is in dp on the icon's canvas,
-so compare its left and right margins and its top and bottom margins. For an
-adaptive foreground, `VDT019` also says how far the painted pixels reach from
-the centre and names a `--fit` that keeps them inside the safe zone.
+`vdt inspect --as ...` report: for an SVG that converts, it is in dp on the
+icon's canvas, so compare its left and right margins and its top and bottom
+margins. An SVG that cannot convert is not fitted, so its bounds are in its
+own viewport units. The bounds are of the painted geometry and ignore clip
+paths, so preview clipped artwork before calling it centred. For an adaptive
+foreground, `VDT019` also says how far the painted content reaches from the
+centre. For an SVG its suggestion names a `--fit` that keeps it inside the
+safe zone; a PNG or WebP layer is never scaled, so its artwork has to be
+redrawn smaller on the same canvas.
 
 ## Rules
 

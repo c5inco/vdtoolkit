@@ -7,8 +7,11 @@ field:
 ```sh
 vdt inspect logo.svg --format json | jq '.[0].diagnostics'
 vdt inspect logo.svg --format json | jq '.[0].metrics.content_bounds'
-vdt check icons/ --format json | jq -r '.[] | "\(.path): \(.compatibility)"'
+vdt check icons/ --format json | jq -r '.[] | "\(.path): \(.compatibility // .error)"'
 ```
+
+These show the report. A pipe's exit status is `jq`'s, so to gate CI on the
+report, see `vdt guide ci`.
 
 Each entry looks like this:
 

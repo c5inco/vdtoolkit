@@ -256,7 +256,7 @@ fn preflight(
                             // viewport around it; only the root takes its
                             // size from the viewBox.
                             if node.parent_element().is_none() {
-                                "size taken from viewBox"
+                                "missing width and height"
                             } else {
                                 "nested <svg>"
                             },

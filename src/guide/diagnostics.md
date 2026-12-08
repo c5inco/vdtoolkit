@@ -39,6 +39,9 @@
 - `info` needs no action, except `VDT004` when `minimum_api` is above the
   module's `minSdk`, and `VDT023`, which says part of the background artwork
   was cropped and is worth repeating to the user.
+  `VDT011` lists what vdt normalizes; it matters only under `--strict`, so
+  text output shows it only when it is why `--strict` rejects a file, while
+  JSON always includes it.
 
 Every error and warning carries a `suggestion`; follow it. When the fix is a
 mechanical SVG edit that does not change the look, such as setting a viewBox,

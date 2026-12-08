@@ -16,10 +16,8 @@ path, and alpha and luminance masks.
 
 ## Before you start
 
-1. Run `vdt --version`. If the command is missing, ask the user before
-   installing it. Prebuilt binaries are on
-   https://github.com/c5inco/vdtoolkit/releases, or with Rust 1.85+:
-   `cargo install --git https://github.com/c5inco/vdtoolkit --locked`.
+1. Run `vdt --version`. If the command is missing, follow
+   "If vdt is not installed" below. Do not write the vector by hand instead.
 2. Run `vdt guide` and follow it. It ships with the binary, so it always
    matches the installed version. It links the pages for each kind of icon:
    `vdt guide adaptive`, `vdt guide notification`, `vdt guide drawables`,
@@ -28,6 +26,48 @@ path, and alpha and luminance masks.
 
 If the installed `vdt` has no `guide` command, it predates it: use
 `vdt <command> --help` and the `suggestion` in each diagnostic.
+
+## If vdt is not installed
+
+Stop and ask the user whether to install it. Do not fall back to writing
+`<vector>` XML or `ImageVector` code yourself. If they cannot or will not
+install it, say what you would have generated and leave it to them.
+
+With their agreement, install a release binary into `~/.local/bin`. Assets
+are named `vdtoolkit-<tag>-<target>.tar.gz`, each with a `.sha256` beside it;
+targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
+`x86_64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. Verify the checksum
+before extracting:
+
+```sh
+tag=$(gh release view --repo c5inco/vdtoolkit --json tagName -q .tagName)  # or pick from the releases page
+target=aarch64-apple-darwin
+name="vdtoolkit-$tag-$target"
+base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
+dir=$(mktemp -d) && cd "$dir"
+curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256"
+shasum -a 256 -c "$name.tar.gz.sha256"   # or: sha256sum -c; stop if it fails
+tar -xzf "$name.tar.gz"
+mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt
+```
+
+If `~/.local/bin` is not on `PATH`, prepend it for this session with
+`export PATH="$HOME/.local/bin:$PATH"`, and tell the user to add that line to
+their shell profile; do not edit the profile yourself. Then run
+`vdt --version` again. With Rust 1.85+, building from source also works:
+`cargo install --git https://github.com/c5inco/vdtoolkit --locked`, which
+installs into `~/.cargo/bin`.
+
+## Reading reports
+
+`--format json` prints an array with one entry per file, even for one file:
+use `jq '.[0].diagnostics'` or `jq '.[] | ...'`, not `jq '.diagnostics'`.
+
+To check that artwork is centred, read `metrics.content_bounds` in the
+`vdt inspect --as ...` report: on an icon it is in dp on the icon's canvas,
+so compare its left and right margins and its top and bottom margins. For an
+adaptive foreground, `VDT019` also says how far the painted pixels reach from
+the centre and names a `--fit` that keeps them inside the safe zone.
 
 ## Rules
 

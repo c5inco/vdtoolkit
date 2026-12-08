@@ -1,6 +1,16 @@
 # vdt guide: diagnostics
 
-`vdt inspect <file> --format json` writes one entry per file:
+`vdt inspect <file> --format json` writes a JSON array with one entry per
+file. It is an array even for a single file, so index it before reading a
+field:
+
+```sh
+vdt inspect logo.svg --format json | jq '.[0].diagnostics'
+vdt inspect logo.svg --format json | jq '.[0].metrics.content_bounds'
+vdt check icons/ --format json | jq -r '.[] | "\(.path): \(.compatibility)"'
+```
+
+Each entry looks like this:
 
 ```json
 {

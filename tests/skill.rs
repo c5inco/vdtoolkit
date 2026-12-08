@@ -109,7 +109,11 @@ fn unknown(markdown: &str, known: &BTreeMap<String, BTreeSet<String>>) -> Vec<St
     let every_flag: BTreeSet<_> = known.values().flatten().cloned().collect();
     let mut problems = Vec::new();
     for line in command_lines(markdown) {
-        let words: Vec<_> = line.split_whitespace().collect();
+        // Flags after a pipe, such as `| jq -r`, belong to another program.
+        let words: Vec<_> = line
+            .split_whitespace()
+            .take_while(|word| *word != "|")
+            .collect();
         if words[0] != "vdt" {
             // A flag named on its own in prose, such as `--fit 66`.
             if !every_flag.contains(words[0]) {

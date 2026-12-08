@@ -235,7 +235,8 @@ struct ReportArgs {
     /// SVG file or directory to inspect. With `--as adaptive-foreground` or
     /// `--as adaptive-background`, a PNG, WebP, or JPEG layer image too.
     input: PathBuf,
-    /// Report format.
+    /// Report format. `json` prints an array with one entry per file, even
+    /// for a single file: read it with `jq '.[0].diagnostics'` or `jq '.[]'`.
     #[arg(long, value_enum, default_value_t = Format::Human)]
     format: Format,
     /// Also report what making the file into this kind of icon would find,

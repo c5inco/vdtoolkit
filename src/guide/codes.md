@@ -95,13 +95,14 @@ Error. An `href` or `url(...)` that points outside the file, including CSS
 ## VDT011: normalization required
 
 Info. The SVG uses constructs vdt rewrites without changing what is drawn,
-and the message lists the ones this file uses, unused `<defs>` included, such
+and the message lists the ones this file uses: elements and attributes such
 as `<rect>`, `<circle>`, `<use>`, `<style>`, `<mask>`, a nested `<svg>`,
-`transform`, `opacity`, a transformed or elliptical radial gradient, or a size
-taken from the viewBox when the root `<svg>` has no `width` and `height`. On
-its own it makes `compatibility` `exact_with_normalization`, which converts;
-the file can still carry errors that block conversion, and `compatibility`
-says whether it does.
+`transform`, and `opacity`, wherever they appear, unused `<defs>` included;
+a size taken from the viewBox when the root `<svg>` has no `width` and
+`height`; and a transformed or elliptical radial gradient on a painted path.
+On its own it makes `compatibility` `exact_with_normalization`, which
+converts; the file can still carry errors that block conversion, and
+`compatibility` says whether it does.
 
 Only `--strict` rejects it, so text output shows it only when it is why
 `--strict` rejects the file, and there it says what to rewrite. JSON output
@@ -109,10 +110,9 @@ always includes it. Do not pass `--strict` unless asked. To pass `--strict`,
 flatten the listed elements and attributes into plain paths with inline
 paint in the design tool, for example with its flatten or outline export
 options. For a size taken from the viewBox, set `width` and `height` on the
-root `<svg>` instead. A radial gradient can still need normalization on a
-plain path: in the default `objectBoundingBox` units it is elliptical on any
-non-square shape, so give it `gradientUnits="userSpaceOnUse"` and no
-transform.
+root `<svg>` instead. A gradient that is transformed or elliptical cannot be
+made plain without changing how it looks, so ask the user, or convert
+without `--strict`.
 
 ## VDT012: unsupported stroke transform
 

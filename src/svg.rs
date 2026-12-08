@@ -249,7 +249,19 @@ fn preflight(
                     );
                 } else if width.is_none() || height.is_none() {
                     if width.is_none() && height.is_none() && node.has_attribute("viewBox") {
-                        mark_normalization(&mut compatibility, &mut diagnostics, location);
+                        vector::note_normalization(
+                            &mut compatibility,
+                            &mut diagnostics,
+                            // A nested `<svg>` without a size fills the
+                            // viewport around it; only the root takes its
+                            // size from the viewBox.
+                            if node.parent_element().is_none() {
+                                "missing width and height"
+                            } else {
+                                "nested <svg>"
+                            },
+                            location,
+                        );
                     } else {
                         push_unsupported(
                             &mut compatibility,
@@ -264,7 +276,7 @@ fn preflight(
             }
             "mask" if direct => {}
             "mask" if source_mask_may_lower(&node) => {
-                mark_normalization(&mut compatibility, &mut diagnostics, location)
+                vector::note_normalization(&mut compatibility, &mut diagnostics, "<mask>", location)
             }
             "mask" => push_unsupported(
                 &mut compatibility,
@@ -359,17 +371,20 @@ fn preflight(
                 "Remove the element, or replace its content with plain SVG shapes.",
             ),
             "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "use" | "style"
-            | "marker" | "symbol" | "a" => {
-                mark_normalization(&mut compatibility, &mut diagnostics, location)
-            }
+            | "marker" | "symbol" | "a" => vector::note_normalization(
+                &mut compatibility,
+                &mut diagnostics,
+                &format!("<{name}>"),
+                location,
+            ),
             _ => {}
         }
 
         if node.has_attribute("transform") {
-            mark_normalization(&mut compatibility, &mut diagnostics, location);
+            vector::note_normalization(&mut compatibility, &mut diagnostics, "transform", location);
         }
         if has_nondefault_opacity(&node) {
-            mark_normalization(&mut compatibility, &mut diagnostics, location);
+            vector::note_normalization(&mut compatibility, &mut diagnostics, "opacity", location);
         }
         if node.has_attribute("filter") || style_contains(&node, "filter:") {
             push_unsupported(
@@ -567,32 +582,6 @@ fn has_external_url(value: &str) -> bool {
         remainder = &target[1..];
     }
     lower.contains("@import")
-}
-
-/// Record that safe normalization is required, at most once.
-///
-/// The location is computed on demand: only the first element that asks for
-/// this diagnostic keeps its location, so taking it eagerly would look up a
-/// position for every transformed group and `<use>` in the document and throw
-/// all but one away.
-fn mark_normalization(
-    compatibility: &mut Compatibility,
-    diagnostics: &mut Vec<Diagnostic>,
-    location: impl Fn() -> Option<ElementLocation>,
-) {
-    compatibility.worsen(Compatibility::ExactWithNormalization);
-    if diagnostics
-        .iter()
-        .all(|item| item.code.as_str() != DiagnosticCode::NormalizationRequired.as_str())
-    {
-        diagnostics.push(Diagnostic {
-            code: DiagnosticCode::NormalizationRequired,
-            severity: Severity::Info,
-            message: "safe SVG normalization is required before lowering".to_owned(),
-            location: location(),
-            suggestion: None,
-        });
-    }
 }
 
 /// Name a construct neither Kotlin target draws for the target that rejects

@@ -3408,6 +3408,22 @@ fn fit_to_content_centers_off_center_artwork_on_the_layer() {
         assert!((actual - expected).abs() < 0.2, "{clip:?}");
     }
 
+    // Paint past a short side of the viewBox is not content either: in a
+    // 100 × 20 viewBox, a 10 × 10 square shares a path with a bar below the
+    // viewBox, and only the square is placed, filling the 66dp square.
+    let wide = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20"><path d="M10 5h10v10h-10zM0 30h100v10h-100z"/></svg>"##;
+    let mut asset = vdtoolkit::convert(wide).unwrap();
+    asset
+        .to_icon(vdtoolkit::IconKind::AdaptiveForeground, fit)
+        .unwrap();
+    let square = &path_numbers(&asset.to_xml())[0];
+    for (actual, expected) in square[..8]
+        .iter()
+        .zip([21.0, 21.0, 87.0, 21.0, 87.0, 87.0, 21.0, 87.0])
+    {
+        assert!((actual - expected).abs() < 0.2, "{square:?}");
+    }
+
     // Under the viewBox fit the same artwork is noted as off-center.
     let mut asset = vdtoolkit::convert(source).unwrap();
     asset

@@ -380,6 +380,10 @@ fn painted_within(drawable: &VectorDrawable, region: Bounds) -> Option<Bounds> {
     probe.viewport_width = size as f32;
     probe.viewport_height = size as f32;
     let pixmap = crate::render::render(&probe, size, size)?;
+    // The probe is square, so on a region's shorter side it also shows paint
+    // past the region, which is past the viewBox; only the region counts.
+    let width = ((region.right - region.left) * scale).ceil() as u32;
+    let height = ((region.bottom - region.top) * scale).ceil() as u32;
     let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
     for (index, _) in pixmap
         .pixels()
@@ -388,6 +392,9 @@ fn painted_within(drawable: &VectorDrawable, region: Bounds) -> Option<Bounds> {
         .filter(|(_, color)| color.alpha() > PAINTED_ALPHA)
     {
         let (x, y) = (index as u32 % size, index as u32 / size);
+        if x >= width || y >= height {
+            continue;
+        }
         left = left.min(x);
         top = top.min(y);
         right = right.max(x + 1);

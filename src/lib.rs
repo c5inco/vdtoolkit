@@ -364,9 +364,12 @@ impl Asset {
                 ..fit
             },
             FitTo::Optical => Fit {
+                // Content too thin for the probe to sample has no measured
+                // center, so it is centered on its bounds, as content is.
                 to: match (self.content_on(canvas, fit), self.center_on(canvas, fit)) {
                     (Some(region), Some(center)) => FitTo::OpticalRegion { region, center },
-                    _ => FitTo::ViewBox,
+                    (Some(region), None) => FitTo::Region(region),
+                    (None, _) => FitTo::ViewBox,
                 },
                 ..fit
             },

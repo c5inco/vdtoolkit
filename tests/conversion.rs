@@ -3883,19 +3883,23 @@ fn fit_to_optical_centers_halfway_toward_the_painted_area() {
     near(&paths[1][4..6], &[74.878, 60.735]);
 
     // Symmetric art drawn off-center in its viewBox is placed exactly as a
-    // content fit places it.
+    // content fit places it, and so is a bar too thin for the probe to
+    // sample, rather than falling back to its viewBox.
     let symmetric = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="30" cy="35" r="20" fill="none" stroke="#fff" stroke-width="4"/><path d="M27 23h6v9h9v6h-9v9h-6v-9h-9v-6h9z" fill="#fff"/></svg>"##;
-    assert_eq!(
-        placed(symmetric, optical(52.0)).to_xml(),
-        placed(
-            symmetric,
-            vdtoolkit::Fit {
-                to: vdtoolkit::FitTo::Content,
-                ..vdtoolkit::Fit::contain(52.0)
-            }
-        )
-        .to_xml()
-    );
+    let hairline = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="10" width="0.1" height="80"/></svg>"##;
+    for source in [&symmetric[..], &hairline[..]] {
+        assert_eq!(
+            placed(source, optical(52.0)).to_xml(),
+            placed(
+                source,
+                vdtoolkit::Fit {
+                    to: vdtoolkit::FitTo::Content,
+                    ..vdtoolkit::Fit::contain(52.0)
+                }
+            )
+            .to_xml()
+        );
+    }
 
     // VDT019 and its fits measure the shifted art: a fit made directly at
     // the largest fit it names passes, and one dp more does not.

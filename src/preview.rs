@@ -622,6 +622,12 @@ impl Resources {
                  to itself?"
             )));
         }
+        if node.has_attribute("style") {
+            return Err(Error::InvalidInput(format!(
+                "<{}> sets a style, which preview cannot resolve",
+                node.tag_name().name()
+            )));
+        }
         match node.attribute((ANDROID, "drawable")) {
             Some(reference) => self.reference(reference, depth + 1, bounds),
             None => {
@@ -751,6 +757,15 @@ impl Resources {
                              @color/ resource"
                         ))
                     })?;
+                    // A color state list in a color folder overrides or
+                    // replaces the values one, and preview cannot read it.
+                    if let Some(list) = self.file("color", name, &["xml"]) {
+                        return Err(Error::InvalidInput(format!(
+                            "@color/{name} is the color state list {}, which preview cannot \
+                             read",
+                            list.display()
+                        )));
+                    }
                     self.colors.get(name).cloned().ok_or_else(|| {
                         Error::InvalidInput(format!(
                             "@color/{name} is not declared in {}/values*/",

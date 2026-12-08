@@ -222,10 +222,32 @@ fn refuses_references_that_leave_res_or_loop() {
     write("mipmap-anydpi-v26/patch.xml", &icon("@mipmap/mark"));
     write("mipmap-xxxhdpi/mark.9.png", "");
     write("mipmap-mdpi/mark.png", "");
+    // A styled inset and a color state list could change the icon in ways
+    // preview cannot read.
+    write(
+        "mipmap-anydpi-v26/styled.xml",
+        &icon("@drawable/styled_inset"),
+    );
+    write(
+        "drawable/styled_inset.xml",
+        r#"<inset xmlns:android="http://schemas.android.com/apk/res/android"
+            style="@style/Inset" android:drawable="@drawable/loop_inset"/>"#,
+    );
+    write("mipmap-anydpi-v26/listed.xml", &icon("@color/brand"));
+    write(
+        "values/colors.xml",
+        r#"<resources><color name="brand">#000000</color></resources>"#,
+    );
+    write(
+        "color-v31/brand.xml",
+        r#"<selector xmlns:android="http://schemas.android.com/apk/res/android"/>"#,
+    );
     for (name, expected) in [
         ("escape", "cannot preview"),
         ("loop", "nest more than"),
         ("patch", "nine-patch"),
+        ("styled", "style"),
+        ("listed", "color state list"),
     ] {
         let output = vdt(
             &["preview", "--res", "res", "--name", name, "-o", "a.png"],

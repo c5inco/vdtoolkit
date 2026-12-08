@@ -672,6 +672,11 @@ impl Resources {
                     right - margins[2],
                     bottom - margins[3],
                 ];
+                if !(inner[2] > inner[0] && inner[3] > inner[1]) {
+                    return Err(Error::InvalidInput(
+                        "the insets leave no room for the drawable".to_owned(),
+                    ));
+                }
                 self.layer(node, depth, inner)
             }
             "vector" => {
@@ -826,14 +831,19 @@ fn rank(dir: &str, kind: &str) -> Option<Rank> {
             "mdpi" => 160,
             "ldpi" => 120,
             "nodpi" => 100,
-            _ => match qualifier.strip_prefix('v').map(str::parse::<u32>) {
-                Some(Ok(api)) => {
+            _ => match (
+                qualifier.strip_prefix('v').map(str::parse::<u32>),
+                // A density given in dots per inch, such as 560dpi.
+                qualifier.strip_suffix("dpi").map(str::parse::<u32>),
+            ) {
+                (Some(Ok(api)), _) => {
                     version = api;
                     density
                 }
+                (_, Some(Ok(dpi))) => dpi.min(999),
                 // Night, locale, orientation, and other qualifiers describe
                 // some other configuration.
-                _ => return None,
+                (_, _) => return None,
             },
         };
     }
@@ -856,7 +866,7 @@ fn inset_dp(value: &str, along: f32) -> Result<f32> {
         percent
             .parse::<f32>()
             .ok()
-            .filter(|percent| (0.0..50.0).contains(percent))
+            .filter(|percent| (0.0..100.0).contains(percent))
             .map(|percent| percent / 100.0 * along)
     } else {
         value
@@ -864,7 +874,7 @@ fn inset_dp(value: &str, along: f32) -> Result<f32> {
             .or_else(|| value.strip_suffix("dip"))
             .and_then(|dp| dp.parse::<f32>().ok())
             .map(|dp| dp * LAYER_DP_PER_DEVICE_DP)
-            .filter(|dp| (0.0..ADAPTIVE_ICON_SIZE / 2.0).contains(dp))
+            .filter(|dp| (0.0..ADAPTIVE_ICON_SIZE).contains(dp))
     };
     parsed.ok_or_else(|| {
         Error::InvalidInput(format!(
@@ -1029,6 +1039,21 @@ mod tests {
         let icon = AdaptiveIcon::read(res.path(), "ic_launcher").unwrap();
         assert_eq!(icon.foreground.inset, [(27.0 + 9.0) / 108.0; 4]);
 
+        // A one-sided 60% inset is valid; 60% on both sides leaves nothing.
+        xml(
+            "drawable/inner.xml",
+            r##"<inset xmlns:android="http://schemas.android.com/apk/res/android"
+                android:drawable="#FF0000" android:insetLeft="60%"/>"##,
+        );
+        let icon = AdaptiveIcon::read(res.path(), "ic_launcher").unwrap();
+        assert!((icon.foreground.inset[0] - (27.0 + 0.6 * 54.0) / 108.0).abs() < 1e-6);
+        xml(
+            "drawable/inner.xml",
+            r##"<inset xmlns:android="http://schemas.android.com/apk/res/android"
+                android:drawable="#FF0000" android:inset="60%"/>"##,
+        );
+        assert!(AdaptiveIcon::read(res.path(), "ic_launcher").is_err());
+
         // The icon an API 26+ device picks must be the adaptive one.
         xml(
             "mipmap-anydpi-v33/ic_launcher.xml",
@@ -1092,6 +1117,8 @@ mod tests {
     #[test]
     fn ranks_the_folder_a_high_density_device_picks() {
         assert!(rank("mipmap-anydpi-v26", "mipmap") > rank("mipmap-xxxhdpi", "mipmap"));
+        assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-560dpi", "mipmap"));
+        assert!(rank("mipmap-560dpi", "mipmap") > rank("mipmap-xxhdpi", "mipmap"));
         assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-hdpi", "mipmap"));
         assert!(rank("drawable", "drawable") > rank("drawable-nodpi", "drawable"));
         assert_eq!(rank("drawable-night", "drawable"), None);
@@ -1106,6 +1133,9 @@ mod tests {
         // A 48dp icon shows the 108dp layer as 72dp.
         assert!((inset_dp("18dp", 54.0).unwrap() - 27.0).abs() < 1e-6);
         assert!(inset_dp("@dimen/inset", 108.0).is_err());
-        assert!(inset_dp("60%", 108.0).is_err());
+        // One side may take most of the bounds; what both leave is checked
+        // where they are applied.
+        assert!((inset_dp("60%", 100.0).unwrap() - 60.0).abs() < 1e-4);
+        assert!(inset_dp("100%", 108.0).is_err());
     }
 }

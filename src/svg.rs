@@ -252,7 +252,14 @@ fn preflight(
                         vector::note_normalization(
                             &mut compatibility,
                             &mut diagnostics,
-                            "size taken from viewBox",
+                            // A nested `<svg>` without a size fills the
+                            // viewport around it; only the root takes its
+                            // size from the viewBox.
+                            if node.parent_element().is_none() {
+                                "size taken from viewBox"
+                            } else {
+                                "nested <svg>"
+                            },
                             location,
                         );
                     } else {

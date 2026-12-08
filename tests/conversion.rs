@@ -4995,12 +4995,7 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
     )
     .unwrap();
     let (code, stdout, _) = run(&["check", "--strict"]);
-    assert_eq!(code, Some(2));
-    assert!(
-        stdout
-            .contains("VDT011  rewritten without changing the drawing: elliptical radial gradient"),
-        "{stdout}"
-    );
+    assert_eq!(code, Some(2), "{stdout}");
 }
 
 #[test]

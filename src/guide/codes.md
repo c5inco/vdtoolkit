@@ -96,11 +96,12 @@ Error. An `href` or `url(...)` that points outside the file, including CSS
 
 Info. The SVG uses constructs vdt rewrites without changing what is drawn,
 and the message lists the ones this file uses, such as `<rect>`, `<circle>`,
-`<use>`, `<style>`, `<mask>`, `transform`, `opacity`, a transformed or
-elliptical radial gradient, or a size taken from the viewBox when `width` and
-`height` are missing. On its own it makes `compatibility`
-`exact_with_normalization`, which converts; the file can still carry errors
-that block conversion, and `compatibility` says whether it does.
+`<use>`, `<style>`, `<mask>`, a nested `<svg>`, `transform`, `opacity`, a
+transformed or elliptical radial gradient, or a size taken from the viewBox
+when the root `<svg>` has no `width` and `height`. On its own it makes
+`compatibility` `exact_with_normalization`, which converts; the file can
+still carry errors that block conversion, and `compatibility` says whether it
+does.
 
 Only `--strict` rejects it, so text output shows it only when it is why
 `--strict` rejects the file, and there it says what to rewrite. JSON output

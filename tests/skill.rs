@@ -109,10 +109,11 @@ fn unknown(markdown: &str, known: &BTreeMap<String, BTreeSet<String>>) -> Vec<St
     let every_flag: BTreeSet<_> = known.values().flatten().cloned().collect();
     let mut problems = Vec::new();
     for line in command_lines(markdown) {
-        // Flags after a pipe, such as `| jq -r`, belong to another program.
+        // Flags after a shell operator, such as `| jq -r`, belong to another
+        // program.
         let words: Vec<_> = line
             .split_whitespace()
-            .take_while(|word| *word != "|")
+            .take_while(|word| !matches!(*word, "|" | "||" | "&&" | ";"))
             .collect();
         if words[0] != "vdt" {
             // A flag named on its own in prose, such as `--fit 66`.
@@ -242,7 +243,9 @@ fn skill_check_reports_invented_flags() {
     );
     assert!(
         unknown(
-            "`vdt --version` and `vdt notification a.svg --fit 20`",
+            "`vdt --version` and `vdt notification a.svg --fit 20` and \
+             `vdt inspect a.svg --format json | jq -r .` and \
+             `vdt check a/ --format json > r.json || jq -e . r.json`",
             &known
         )
         .is_empty()

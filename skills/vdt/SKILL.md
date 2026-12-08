@@ -30,9 +30,10 @@ If the installed `vdt` has no `guide` command, it predates it: use
 ## If vdt is not installed
 
 On macOS or Linux, first run `"$HOME/.local/bin/vdt" --version` and
-`"${CARGO_HOME:-$HOME/.cargo}/bin/vdt" --version`; on Windows,
-try `vdt.exe` in the directory it was installed to before. If that works, vdt
-is only missing from `PATH`: skip to adding the directory to `PATH` below.
+`"${CARGO_HOME:-$HOME/.cargo}/bin/vdt" --version`; on Windows, try
+`%USERPROFILE%\.cargo\bin\vdt.exe` and any directory it was installed to
+before. If that works, vdt is only missing from `PATH`: skip to adding the
+directory to `PATH` below.
 
 Otherwise stop and ask the user whether to install it. Do not fall back to
 writing `<vector>` XML or `ImageVector` code yourself. If they cannot or will
@@ -51,7 +52,7 @@ tag=$(gh release view --repo c5inco/vdtoolkit --json tagName -q .tagName)  # or 
 target=aarch64-apple-darwin  # set to this host's target from the list above (uname -sm)
 name="vdtoolkit-$tag-$target"
 base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
-(dir=$(mktemp -d) && cd "$dir" &&
+([ -n "$tag" ] && dir=$(mktemp -d) && cd "$dir" &&
   curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256" &&
   shasum -a 256 -c "$name.tar.gz.sha256" &&  # Linux: sha256sum -c
   tar -xzf "$name.tar.gz" && "$name/vdt" --version &&
@@ -62,12 +63,19 @@ If the extracted binary will not start, for example with `GLIBC_... not found`
 on an older Linux, the chain stops before installing it: build from source as
 below instead.
 
-On Windows, hash the `.tar.gz` archive with `Get-FileHash -Algorithm SHA256`
-and compare it to the digest in the `.sha256` file. Extract only if they
-match. The archive holds `vdt.exe`: put it in a directory of the user's
-choosing, check it with `& "<dir>\vdt.exe" --version`, and ask them to add
-that directory to their user `PATH`; until a new shell picks that up, run it
-by full path.
+On Windows, download the same two files, then in PowerShell check the archive
+before extracting it with the `tar` that ships with Windows 10 and later:
+
+```powershell
+$f = "vdtoolkit-$tag-x86_64-pc-windows-msvc.tar.gz"
+(Get-FileHash $f -Algorithm SHA256).Hash -eq ((Get-Content "$f.sha256") -split '\s+')[0]
+tar -xzf $f   # only if the line above printed True
+```
+
+The binary is `vdtoolkit-<tag>-x86_64-pc-windows-msvc\vdt.exe`: move it to a
+directory of the user's choosing, check it with `& "<dir>\vdt.exe" --version`,
+and ask them to add that directory to their user `PATH`; until a new shell
+picks that up, run it by full path.
 
 With Rust 1.85+, building from source also works:
 `cargo install --git https://github.com/c5inco/vdtoolkit --locked`, which
@@ -92,10 +100,13 @@ canvas, so compare `left` with `viewport_width - right` and `top` with
 `viewport_height - bottom` (not `width`, which is pixels for a raster layer).
 An entry with `error` has no metrics; otherwise `null` bounds mean no painted
 content was measured.
+
 For an SVG that cannot convert, the bounds are unfitted, in its own viewport
-units, and can miss content vdt could not read: fix compatibility first. The bounds are a first check: they ignore clip paths and are
-clamped to the source viewport before fitting, so preview clipped artwork,
-and artwork that crosses the SVG's viewBox, before calling it centred.
+units, and can miss content vdt could not read: fix compatibility first.
+Even when it converts, the bounds are a first check: they ignore clip paths
+and are clamped to the source viewport before fitting, so preview clipped
+artwork, and artwork that crosses the SVG's viewBox, before calling it
+centred.
 
 For an adaptive foreground, `VDT019` also says how far the painted content
 reaches from the centre. For an SVG its suggestion names a `--fit` that should

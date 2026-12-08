@@ -25,7 +25,7 @@ Each entry looks like this one, abridged, from
   "diagnostics": [
     { "code": "VDT019", "severity": "warning", "message": "...", "suggestion": "..." }
   ],
-  "metrics": { "width": 108.0, "height": 108.0, "content_bounds": { "left": 21.0, "top": 21.0, "right": 87.0, "bottom": 87.0 } }
+  "metrics": { "width": 108.0, "height": 108.0, "viewport_width": 108.0, "viewport_height": 108.0, "content_bounds": { "left": 21.0, "top": 21.0, "right": 87.0, "bottom": 87.0 } }
 }
 ```
 

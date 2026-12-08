@@ -313,6 +313,15 @@ pub enum FitTo {
     /// stays hidden, as it is in the SVG. Artwork with nothing painted falls
     /// back to the viewBox.
     Content,
+    /// The painted content, as [`FitTo::Content`], centered optically: the
+    /// point [`OPTICAL_WEIGHT`] of the way from the center of its bounds to
+    /// the center of its painted area goes on the canvas center. A triangle
+    /// or a map pin, whose weight sits toward its base, then no longer looks
+    /// as if it sits off to that side. Art whose painted area is centered in
+    /// its bounds, as symmetric art is, is placed as [`FitTo::Content`]
+    /// places it. The content stays inside the square: when the shift would
+    /// push it past an edge, it is scaled down until it fits.
+    Optical,
     /// A region in dp on the canvas where a [`FitTo::ViewBox`] fit of the
     /// same size and mode places the artwork, scaled into the square and
     /// centered instead of the viewBox. Pass the union of
@@ -320,7 +329,30 @@ pub enum FitTo {
     /// layers so they keep their alignment, as a foreground and its
     /// monochrome version must.
     Region(Bounds),
+    /// A region as in [`FitTo::Region`], placed optically as
+    /// [`FitTo::Optical`] places content: `center`, the center of the painted
+    /// area in the same dp units, pulls the placement [`OPTICAL_WEIGHT`] of
+    /// the way toward it. Pass the union of several layers'
+    /// [`Asset::content_region`](crate::Asset::content_region) and the mean
+    /// of their [`Asset::content_center`](crate::Asset::content_center) so
+    /// they keep their alignment.
+    OpticalRegion {
+        /// The region scaled into the square.
+        region: Bounds,
+        /// The center of the painted area, `(x, y)` in dp.
+        center: (f32, f32),
+    },
 }
+
+/// How far [`FitTo::Optical`] moves the content from centering its bounds
+/// toward centering its painted area, as a fraction of the distance.
+///
+/// The eye judges position by both an object's extremes and its mass, so the
+/// center it sees lies between the two: centering the bounds leaves a
+/// triangle looking low, and centering its painted area overcorrects and
+/// leaves its apex looking high. Halfway is what icon designers commonly
+/// apply by hand to play buttons and similar glyphs.
+pub const OPTICAL_WEIGHT: f32 = 0.5;
 
 /// Where artwork is placed on an icon canvas: the centered square it is
 /// scaled to, whether it fits inside that square or covers it, and what is
@@ -360,9 +392,11 @@ impl Fit {
     /// on the axis that overflows.
     ///
     /// A [`FitTo::Region`] is scaled into the square and centered instead
-    /// of the viewBox. [`FitTo::Content`] has to be resolved to a region
-    /// first, which takes the asset's content bounds; here it places the
-    /// viewBox.
+    /// of the viewBox, and a [`FitTo::OpticalRegion`] is placed so its
+    /// optical center lands on the canvas center and the region stays inside
+    /// the square. [`FitTo::Content`] and [`FitTo::Optical`] have to be
+    /// resolved to a region first, which takes the asset's content; here
+    /// they place the viewBox.
     pub(crate) fn placement(
         self,
         viewport_width: f32,
@@ -376,23 +410,53 @@ impl Fit {
         let scale = self.size / extent(viewport_width, viewport_height);
         let dx = (canvas - viewport_width * scale) / 2.0;
         let dy = (canvas - viewport_height * scale) / 2.0;
-        let FitTo::Region(region) = self.to else {
-            return (scale, dx, dy);
+        let (region, painted) = match self.to {
+            FitTo::Region(region) => (region, None),
+            FitTo::OpticalRegion { region, center } => (region, Some(center)),
+            FitTo::ViewBox | FitTo::Content | FitTo::Optical => return (scale, dx, dy),
         };
         let (width, height) = (region.right - region.left, region.bottom - region.top);
         let valid = |side: f32| side.is_finite() && side > 0.0;
         if !(valid(width) && valid(height)) {
             return (scale, dx, dy);
         }
-        let extent = extent(width, height);
-        // Scale the region about its own center into the square, then move
-        // that center onto the canvas center.
-        let zoom = self.size / extent;
+        // The point that goes on the canvas center: the region's center, or
+        // part of the way from it toward the painted center.
+        let toward = |middle: f32, painted: f32, low: f32, high: f32| {
+            if painted.is_finite() {
+                middle + OPTICAL_WEIGHT * (painted.clamp(low, high) - middle)
+            } else {
+                middle
+            }
+        };
+        let (middle_x, middle_y) = (region.left + width / 2.0, region.top + height / 2.0);
+        let (anchor_x, anchor_y) = painted.map_or((middle_x, middle_y), |(x, y)| {
+            (
+                toward(middle_x, x, region.left, region.right),
+                toward(middle_y, y, region.top, region.bottom),
+            )
+        });
+        // Scale about the anchor until the region, as wide on each side of
+        // the anchor as its far side is, fits into or covers the square, so
+        // a shifted region stays inside it, then move the anchor onto the
+        // canvas center. A centered anchor scales the region itself.
+        let span = |anchor: f32, middle: f32, side: f32, low: f32, high: f32| {
+            if anchor == middle {
+                side
+            } else {
+                2.0 * (anchor - low).max(high - anchor)
+            }
+        };
+        let zoom = self.size
+            / extent(
+                span(anchor_x, middle_x, width, region.left, region.right),
+                span(anchor_y, middle_y, height, region.top, region.bottom),
+            );
         let center = canvas / 2.0;
         (
             scale * zoom,
-            center + (dx - (region.left + width / 2.0)) * zoom,
-            center + (dy - (region.top + height / 2.0)) * zoom,
+            center + (dx - anchor_x) * zoom,
+            center + (dy - anchor_y) * zoom,
         )
     }
 
@@ -586,6 +650,79 @@ fn painted_within(drawable: &VectorDrawable, region: Bounds) -> Option<Bounds> {
         bottom: edge(bottom, region.top, region.bottom).min(region.bottom),
     };
     (bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
+}
+
+/// The center of the area rendering paints inside `region`, in the
+/// drawable's viewport units, each pixel weighted by its alpha, or `None`
+/// when nothing in it is painted.
+///
+/// Alpha is how much a pixel covers whatever is behind it, so a half-covered
+/// edge pixel or a half-transparent shape weighs half as much as solid paint.
+/// Color is left out: a launcher puts the layer on backgrounds and themes vdt
+/// cannot know, and a monochrome layer has nothing but alpha. Pass
+/// [`painted_bounds`] as the region, so paint past the viewBox stays out.
+///
+/// The region is rendered centered in a square
+/// [`ADAPTIVE_ICON_MAX_PIXELS`](crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS)
+/// across, so mirror-symmetric art is sampled symmetrically. A center within
+/// half a pixel of the region's center is the region's center, so symmetric
+/// art centers exactly as its bounds do.
+pub(crate) fn painted_center(drawable: &VectorDrawable, region: Bounds) -> Option<(f32, f32)> {
+    let (width, height) = (region.right - region.left, region.bottom - region.top);
+    let extent = width.max(height);
+    if !extent.is_finite() || extent <= 0.0 {
+        return None;
+    }
+    let size = crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS;
+    let scale = size as f32 / extent;
+    let (left, top) = (
+        (size as f32 - width * scale) / 2.0,
+        (size as f32 - height * scale) / 2.0,
+    );
+    let mut probe = drawable.clone();
+    transform_nodes(
+        &mut probe.children,
+        scale,
+        left - region.left * scale,
+        top - region.top * scale,
+    );
+    probe.viewport_width = size as f32;
+    probe.viewport_height = size as f32;
+    let pixmap = crate::render::render(&probe, size, size)?;
+    // On the region's shorter side the square also shows paint past it,
+    // which is past the viewBox; a pixel counts when its center is inside.
+    let inside = |pixel: u32, low: f32, side: f32| {
+        let middle = pixel as f32 + 0.5;
+        middle >= low && middle <= low + side * scale
+    };
+    let (mut mass, mut x_moment, mut y_moment) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (index, color) in pixmap.pixels().iter().enumerate() {
+        let (x, y) = (index as u32 % size, index as u32 / size);
+        if color.alpha() == 0 || !inside(x, left, width) || !inside(y, top, height) {
+            continue;
+        }
+        let weight = f64::from(color.alpha());
+        mass += weight;
+        x_moment += weight * (f64::from(x) + 0.5);
+        y_moment += weight * (f64::from(y) + 0.5);
+    }
+    if mass <= 0.0 {
+        return None;
+    }
+    let half = size as f32 / 2.0;
+    let snap = |moment: f64| {
+        let pixel = (moment / mass) as f32;
+        if (pixel - half).abs() <= 0.5 {
+            half
+        } else {
+            pixel
+        }
+    };
+    let (x, y) = (snap(x_moment), snap(y_moment));
+    Some((
+        region.left + width / 2.0 + (x - half) / scale,
+        region.top + height / 2.0 + (y - half) / scale,
+    ))
 }
 
 fn transform_nodes(nodes: &mut [VectorNode], scale: f32, dx: f32, dy: f32) {

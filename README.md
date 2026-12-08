@@ -113,7 +113,7 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 | `--background-fit cover\|contain` | How a background SVG scales onto the 108dp layer (`cover` by default so non-square art fills every edge; `contain` letterboxes). |
 | `--monochrome <svg>` or `--monochrome-image <png\|webp>` | Optional monochrome layer for Android 13+ themed icons. |
 | `--fit <dp>` | Centered square that *vector* foreground and monochrome artwork is scaled to fit on the 108dp layer (default `108`). Circular launcher masks show a 36dp radius, so a round mark can fill `66` while a full-bleed square mark needs ~`47`. `inspect --as adaptive-foreground` reports the content's reach and margin, the largest fit without `VDT019`, and a heuristic recommended fit. |
-| `--fit-to viewbox\|content` | What `--fit` scales and centers: the SVG's viewBox (default) or its painted content, for art drawn off-center in its viewBox. Under `content` the foreground and monochrome share one placement, centered on the union of their content, and paint past the viewBox stays hidden. `content` needs the foreground and any monochrome layer as SVGs, since a raster layer cannot be moved to match. |
+| `--fit-to viewbox\|content\|optical` | What `--fit` scales and centers: the SVG's viewBox (default) or its painted content, for art drawn off-center in its viewBox. `optical` places the content like `content`, then moves it halfway toward the center of its painted area (alpha-weighted), so a triangle, play glyph, or map pin whose weight sits to one side looks centered; symmetric art does not move, and art the shift would push out of the `--fit` square is scaled down to stay inside. Under `content` and `optical` the foreground and monochrome share one placement, centered on the union of their content, and paint past the viewBox stays hidden. Both need the foreground and any monochrome layer as SVGs, since a raster layer cannot be moved to match. |
 | `--name <name>` | Resource name (`ic_launcher` by default). |
 | `--legacy` | Also write a pre-API 26 48dp icon (`mipmap/<name>.xml`, or `mipmap-anydpi-v24/` plus density WebPs for API 21–23 when the vector uses API 24 features), removing conflicting legacy mipmap files. |
 | `--replace` | Delete old layer files the icon no longer uses, such as the template's `drawable/ic_launcher_foreground.xml`, when a text search of `res/` XML and the manifest finds no reference to them. Reports each file removed or kept, and why. |
@@ -127,7 +127,7 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 | `VDT024` | Warning: raster layer image is not square and will be stretched by Android. |
 | `VDT025` | Raster layer image differs from the 432px xxxhdpi target (warning when smaller, note when larger). |
 | `VDT026` | Warning: `--foreground-image` has no transparent pixels and hides the background layer. |
-| `VDT028` | Note: foreground/monochrome content is more than 1dp off the layer's center because the art is off-center in its viewBox; suggests `--fit-to content`. |
+| `VDT028` | Note: foreground/monochrome content is more than 1dp off the layer's center because the art is off-center in its viewBox; suggests `--fit-to content`, or `--fit-to optical` for art whose weight sits to one side. |
 
 Every layer is validated before any file is written, leaving the output directory untouched on error.
 

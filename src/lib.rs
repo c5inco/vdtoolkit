@@ -32,7 +32,7 @@ use std::path::Path;
 pub use adaptive::{
     ADAPTIVE_ICON_MASK_RADIUS, ADAPTIVE_ICON_RECOMMENDED_REACH, ADAPTIVE_ICON_SAFE_RADIUS,
     ADAPTIVE_ICON_SAFE_ZONE, ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_VISIBLE_DIAMETER, Fit, FitMode,
-    FitTo, LEGACY_ICON_DENSITIES, LEGACY_ICON_KEYLINE, LEGACY_ICON_SIZE, SafeZone,
+    FitTo, LEGACY_ICON_DENSITIES, LEGACY_ICON_KEYLINE, LEGACY_ICON_SIZE, OPTICAL_WEIGHT, SafeZone,
     adaptive_icon_xml, color_resource_xml,
 };
 #[doc(hidden)]
@@ -225,7 +225,9 @@ impl Asset {
     ///
     /// With [`FitTo::Content`] the painted content, not the viewport, is
     /// scaled into the square and centered, which corrects artwork drawn
-    /// off-center in its viewBox. The viewBox clip still applies, so the
+    /// off-center in its viewBox; [`FitTo::Optical`] also moves it part of
+    /// the way toward the center of its painted area, for art whose weight
+    /// sits to one side. The viewBox clip still applies, so the
     /// layer shows what the SVG shows. This applies to whatever layer it is
     /// given; [`Asset::to_icon`] is what keeps a background on its viewBox.
     ///
@@ -298,23 +300,54 @@ impl Asset {
         self.content_on(adaptive::ADAPTIVE_ICON_SIZE, fit)
     }
 
+    /// Where the center of the area this unfitted asset paints lands on the
+    /// 108dp adaptive layer when `fit`'s size and mode place its viewBox, as
+    /// `(x, y)` in dp, or `None` when nothing is painted.
+    ///
+    /// Each pixel of what it paints inside [`Asset::content_region`] counts by
+    /// its alpha, so faint and antialiased paint weighs less than solid
+    /// paint. Pass it with that region as [`FitTo::OpticalRegion`], or the
+    /// mean of several layers' centers with the union of their regions, to
+    /// center them optically together.
+    pub fn content_center(&self, fit: Fit) -> Option<(f32, f32)> {
+        self.center_on(adaptive::ADAPTIVE_ICON_SIZE, fit)
+    }
+
     /// Content bounds mapped by a viewBox fit of `fit`'s size and mode onto a
     /// `canvas` dp square.
     fn content_on(&self, canvas: f32, fit: Fit) -> Option<Bounds> {
-        let metrics = &self.analysis.metrics;
-        let fit = Fit {
-            to: FitTo::ViewBox,
-            ..fit
-        };
-        let (scale, dx, dy) =
-            fit.placement(metrics.viewport_width, metrics.viewport_height, canvas);
-        let geometry = metrics.content_bounds?;
-        adaptive::painted_bounds(&self.drawable, geometry).map(|bounds| Bounds {
+        let (scale, dx, dy) = self.viewbox_placement(canvas, fit);
+        self.painted_bounds().map(|bounds| Bounds {
             left: bounds.left * scale + dx,
             top: bounds.top * scale + dy,
             right: bounds.right * scale + dx,
             bottom: bounds.bottom * scale + dy,
         })
+    }
+
+    /// The center of the painted area mapped as [`Asset::content_on`] maps
+    /// its bounds.
+    fn center_on(&self, canvas: f32, fit: Fit) -> Option<(f32, f32)> {
+        let (scale, dx, dy) = self.viewbox_placement(canvas, fit);
+        let (x, y) = adaptive::painted_center(&self.drawable, self.painted_bounds()?)?;
+        Some((x * scale + dx, y * scale + dy))
+    }
+
+    /// The bounds of what this asset paints inside its viewBox, in viewport
+    /// units.
+    fn painted_bounds(&self) -> Option<Bounds> {
+        adaptive::painted_bounds(&self.drawable, self.analysis.metrics.content_bounds?)
+    }
+
+    /// Scale and offsets of a viewBox fit of `fit`'s size and mode onto a
+    /// `canvas` dp square.
+    fn viewbox_placement(&self, canvas: f32, fit: Fit) -> (f32, f32, f32) {
+        let metrics = &self.analysis.metrics;
+        Fit {
+            to: FitTo::ViewBox,
+            ..fit
+        }
+        .placement(metrics.viewport_width, metrics.viewport_height, canvas)
     }
 
     /// Scale the content uniformly into, or over, a centered `fit` dp square
@@ -330,7 +363,14 @@ impl Asset {
                     .map_or(FitTo::ViewBox, FitTo::Region),
                 ..fit
             },
-            FitTo::ViewBox | FitTo::Region(_) => fit,
+            FitTo::Optical => Fit {
+                to: match (self.content_on(canvas, fit), self.center_on(canvas, fit)) {
+                    (Some(region), Some(center)) => FitTo::OpticalRegion { region, center },
+                    _ => FitTo::ViewBox,
+                },
+                ..fit
+            },
+            FitTo::ViewBox | FitTo::Region(_) | FitTo::OpticalRegion { .. } => fit,
         };
         let metrics = &self.analysis.metrics;
         let (scale, dx, dy) =

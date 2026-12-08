@@ -3834,6 +3834,84 @@ fn fit_to_content_centers_off_center_artwork_on_the_layer() {
 }
 
 #[test]
+fn fit_to_optical_centers_halfway_toward_the_painted_area() {
+    let optical = |size: f32| vdtoolkit::Fit {
+        to: vdtoolkit::FitTo::Optical,
+        ..vdtoolkit::Fit::contain(size)
+    };
+    let placed = |source: &[u8], fit: vdtoolkit::Fit| {
+        let mut asset = vdtoolkit::convert(source).unwrap();
+        asset
+            .to_icon(vdtoolkit::IconKind::AdaptiveForeground, fit)
+            .unwrap();
+        asset
+    };
+    let near = |actual: &[f32], expected: &[f32]| {
+        assert_eq!(actual.len(), expected.len(), "{actual:?}");
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 0.2, "{actual:?} is not {expected:?}");
+        }
+    };
+
+    // An apex-up triangle filling 10..90 × 10..90. Its painted area centers
+    // at y = 63.33, so halfway from its bounds' center is y = 56.67, which
+    // goes on the layer center. Below that point the triangle reaches 33.33,
+    // above it 46.67, so it scales by 66 / 93.33 to keep the apex in the 66dp
+    // square: apex at 21, base at 77.57.
+    let triangle = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M50 10L90 90H10Z"/></svg>"##;
+    near(
+        &path_numbers(&placed(triangle, optical(66.0)).to_xml())[0],
+        &[54.0, 21.0, 82.284, 77.57, 25.716, 77.57],
+    );
+
+    // A play triangle, 60 × 80, is narrower than the square along the axis
+    // it shifts on, so it moves 5 units left of its bounds' center at the
+    // content fit's scale of 66 / 80 and does not shrink.
+    let play = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M30 10L90 50L30 90Z"/></svg>"##;
+    near(
+        &path_numbers(&placed(play, optical(66.0)).to_xml())[0],
+        &[33.375, 21.0, 82.875, 54.0, 33.375, 87.0],
+    );
+
+    // Alpha weighs: of two equal squares the quarter-opaque one counts a
+    // quarter, so the area centers at x = 68, the anchor at 59, and the
+    // pair scales by 66 / 98 with the faint square's left edge at 21.
+    let faded = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="40" width="20" height="20" fill-opacity="0.25"/><rect x="70" y="40" width="20" height="20"/></svg>"##;
+    let paths = path_numbers(&placed(faded, optical(66.0)).to_xml());
+    near(&paths[0][..2], &[21.0, 47.265]);
+    near(&paths[1][..2], &[61.408, 47.265]);
+    near(&paths[1][4..6], &[74.878, 60.735]);
+
+    // Symmetric art drawn off-center in its viewBox is placed exactly as a
+    // content fit places it.
+    let symmetric = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="30" cy="35" r="20" fill="none" stroke="#fff" stroke-width="4"/><path d="M27 23h6v9h9v6h-9v9h-6v-9h-9v-6h9z" fill="#fff"/></svg>"##;
+    assert_eq!(
+        placed(symmetric, optical(52.0)).to_xml(),
+        placed(
+            symmetric,
+            vdtoolkit::Fit {
+                to: vdtoolkit::FitTo::Content,
+                ..vdtoolkit::Fit::contain(52.0)
+            }
+        )
+        .to_xml()
+    );
+
+    // VDT019 and its fits measure the shifted art: a fit made directly at
+    // the largest fit it names passes, and one dp more does not.
+    let zone = placed(triangle, optical(40.0)).analysis.safe_zone.unwrap();
+    let max = zone.max_fit.unwrap();
+    let flagged = |size: f32| {
+        placed(triangle, optical(size))
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "VDT019")
+    };
+    assert!(!flagged(max) && flagged(max + 1.0), "{zone:?}");
+}
+
+#[test]
 fn fit_to_content_changes_nothing_for_artwork_that_fills_its_viewbox() {
     let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="12" fill="#fff"/></svg>"##;
     let fitted = |to| {
@@ -3955,6 +4033,84 @@ fn cli_adaptive_fit_to_content_keeps_foreground_and_monochrome_aligned() {
 }
 
 #[test]
+fn cli_adaptive_fit_to_optical_places_foreground_and_monochrome_together() {
+    let temp = tempfile::tempdir().unwrap();
+    // The foreground is an apex-up triangle, whose painted area centers 2/3
+    // of the way down its bounds. The monochrome layer is the same triangle
+    // as two halves split down the middle, so its painted center is the
+    // same. One shared placement keeps them aligned, and inspecting the
+    // foreground alone with the same options places it the same way.
+    let foreground = temp.path().join("foreground.svg");
+    fs::write(
+        &foreground,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M50 10L90 90H10Z"/></svg>"##,
+    )
+    .unwrap();
+    let monochrome = temp.path().join("monochrome.svg");
+    fs::write(
+        &monochrome,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M50 10V90H10Z"/><path d="M50 10L90 90H50Z"/></svg>"##,
+    )
+    .unwrap();
+    let res = temp.path().join("res");
+    let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(["adaptive", "--foreground"])
+        .arg(&foreground)
+        .arg("--monochrome")
+        .arg(&monochrome)
+        .args([
+            "--background-color",
+            "#3DDC84",
+            "--fit",
+            "66",
+            "--fit-to",
+            "optical",
+            "-o",
+        ])
+        .arg(&res)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let layer = |name: &str| {
+        path_numbers(
+            &fs::read_to_string(res.join(format!("drawable-anydpi/ic_launcher_{name}.xml")))
+                .unwrap(),
+        )
+    };
+    let (foreground_paths, monochrome_paths) = (layer("foreground"), layer("monochrome"));
+    // The apex sits at the top of the 66dp square and the base 33.33 / 46.67
+    // of the way as far below the center, not at the bottom of the square.
+    let apex = &foreground_paths[0][..2];
+    assert!(
+        (apex[0] - 54.0).abs() < 0.2 && (apex[1] - 21.0).abs() < 0.2,
+        "{apex:?}"
+    );
+    assert!(
+        (foreground_paths[0][3] - 77.57).abs() < 0.2,
+        "{foreground_paths:?}"
+    );
+    // Both halves of the monochrome triangle share the foreground's apex.
+    for half in &monochrome_paths {
+        assert!((half[0] - apex[0]).abs() < 1e-3 && (half[1] - apex[1]).abs() < 1e-3);
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(["inspect", "--as", "adaptive-foreground", "--fit", "66"])
+        .args(["--fit-to", "optical", "--format", "json"])
+        .arg(&foreground)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report[0]["icon"]["fit_to"], "optical");
+    // Its reach is measured where the shift put the art: the base corners,
+    // 28.28dp across and 23.57dp below the center, reach 36.8dp. Under a
+    // content fit they would sit at the square's corners, 46.7dp out.
+    let reach = report[0]["safe_zone"]["reach"].as_f64().unwrap();
+    assert!((reach - 36.8).abs() < 0.3, "{reach}");
+}
+
+#[test]
 fn cli_inspect_fit_to_content_keeps_hidden_paint_out_of_the_placement() {
     let temp = tempfile::tempdir().unwrap();
     // A centered 20 × 20 mark, a stroke crossing the right edge of the
@@ -4030,25 +4186,26 @@ fn cli_inspect_fit_to_content_keeps_hidden_paint_out_of_the_placement() {
         .encode(&[0; 4 * 4 * 4], 4, 4, image_webp::ColorType::Rgba8)
         .unwrap();
     fs::write(&image, webp).unwrap();
-    for (flag, svg_flag) in [
-        ("--foreground-image", "--monochrome"),
-        ("--monochrome-image", "--foreground"),
+    for (flag, svg_flag, target) in [
+        ("--foreground-image", "--monochrome", "content"),
+        ("--monochrome-image", "--foreground", "content"),
+        ("--foreground-image", "--monochrome", "optical"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
             .args(["adaptive", flag])
             .arg(&image)
             .arg(svg_flag)
             .arg(&logo)
-            .args(["--background-color", "#000000", "--fit-to", "content", "-o"])
+            .args(["--background-color", "#000000", "--fit-to", target, "-o"])
             .arg(temp.path().join("res"))
             .output()
             .unwrap();
-        assert!(!output.status.success(), "{flag}");
+        assert!(!output.status.success(), "{flag} {target}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
-            String::from_utf8(output.stderr)
-                .unwrap()
-                .contains("cannot move a raster layer"),
-            "{flag}"
+            stderr.contains(&format!("--fit-to {target} moves"))
+                && stderr.contains("cannot move a raster layer"),
+            "{stderr}"
         );
     }
     assert!(!temp.path().join("res").exists());

@@ -218,8 +218,12 @@ struct AdaptiveArgs {
     /// SVG's viewBox, so art drawn off-center in it stays off-center.
     /// `content` places the painted content instead: the foreground and
     /// monochrome share one placement, the union of their content, so they
-    /// stay aligned. Paint outside the viewBox stays hidden, as in the SVG.
-    /// The background is not affected.
+    /// stay aligned. `optical` places it like `content`, then centers it
+    /// halfway toward the center of its painted area, so a triangle or pin
+    /// whose weight sits to one side does not look off-center; symmetric art
+    /// does not move, and art the shift would push out of the --fit square is
+    /// scaled down to stay inside. Paint outside the viewBox stays hidden, as
+    /// in the SVG. The background is not affected.
     #[arg(long, value_enum, value_name = "TARGET")]
     fit_to: Option<FitToArg>,
     /// Also write a legacy icon for devices below API 26: the background and
@@ -301,8 +305,10 @@ struct PreviewArgs {
     #[arg(long, conflicts_with = "res")]
     fit: Option<f32>,
     /// What --fit scales into its square and centers, as for `adaptive`:
-    /// `viewbox`, the default, or `content`, which centers the painted
-    /// content of the foreground and monochrome on one shared placement.
+    /// `viewbox`, the default, `content`, which centers the painted content
+    /// of the foreground and monochrome on one shared placement, or
+    /// `optical`, which places it like `content` and then centers it halfway
+    /// toward the center of its painted area.
     #[arg(long, value_enum, value_name = "TARGET", conflicts_with = "res")]
     fit_to: Option<FitToArg>,
     /// Read the icon from an Android `res/` directory instead of from layer
@@ -369,8 +375,9 @@ struct ReportArgs {
     #[arg(long, value_enum, value_name = "MODE", requires = "as_kind")]
     background_fit: Option<FitModeArg>,
     /// What --fit scales into its square and centers, for
-    /// `--as adaptive-foreground`: `viewbox`, the default, or `content`, the
-    /// painted content, as `adaptive --fit-to` places it. `adaptive` centers
+    /// `--as adaptive-foreground`: `viewbox`, the default, `content`, the
+    /// painted content, or `optical`, the painted content centered toward
+    /// its painted area, as `adaptive --fit-to` places it. `adaptive` centers
     /// a foreground and monochrome on the union of both, so inspecting one
     /// alone places it differently when their content differs; the findings
     /// `adaptive` prints are the ones for the shared placement.
@@ -428,6 +435,9 @@ enum FitToArg {
     Viewbox,
     /// Scale and center the painted content.
     Content,
+    /// Scale the painted content and center it optically, halfway toward the
+    /// center of its painted area, for shapes such as triangles and pins.
+    Optical,
 }
 
 impl From<FitToArg> for FitTo {
@@ -435,6 +445,7 @@ impl From<FitToArg> for FitTo {
         match to {
             FitToArg::Viewbox => Self::ViewBox,
             FitToArg::Content => Self::Content,
+            FitToArg::Optical => Self::Optical,
         }
     }
 }
@@ -957,7 +968,7 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
     // Every layer is read before anything is written, so a failing layer
     // leaves the resource directory untouched. The foreground and monochrome
     // SVGs are converted before either is placed, because under
-    // --fit-to content they share one placement.
+    // --fit-to content and optical they share one placement.
     let foreground_svg = match &args.foreground {
         Some(path) => match convert_layer(conversion, path, "--foreground-image") {
             Some(asset) => Some((path, asset)),
@@ -1471,7 +1482,12 @@ fn foreground_fit(
     vector: bool,
     raster: bool,
 ) -> Result<f32> {
-    let to_content = matches!(fit_to, Some(FitToArg::Content));
+    let moved = match fit_to {
+        Some(FitToArg::Content) => Some("content"),
+        Some(FitToArg::Optical) => Some("optical"),
+        Some(FitToArg::Viewbox) | None => None,
+    };
+    let to_content = moved.is_some();
     // --fit places vector artwork. A raster layer is copied, never resampled,
     // so there is nothing for it to place.
     if (fit.is_some() || to_content) && !vector {
@@ -1492,14 +1508,13 @@ fn foreground_fit(
             vdtoolkit::ADAPTIVE_ICON_SIZE
         )));
     }
-    if to_content && raster {
+    if let Some(target) = moved.filter(|_| raster) {
         // A raster layer is copied unchanged, so it cannot follow the SVG
         // layer that --fit-to content moves, and the two would stop lining up.
-        return Err(Error::InvalidInput(
-            "--fit-to content moves the SVG layers, and vdt cannot move a raster layer to \
+        return Err(Error::InvalidInput(format!(
+            "--fit-to {target} moves the SVG layers, and vdt cannot move a raster layer to \
              match; pass the foreground and monochrome both as SVGs, or keep --fit-to viewbox"
-                .to_owned(),
-        ));
+        )));
     }
     Ok(fit)
 }
@@ -1834,11 +1849,16 @@ fn place_layer(input: &Path, mut asset: Asset, fit: Fit, kind: IconKind) -> Opti
 /// The fit for layers that must line up, such as a foreground and its
 /// monochrome version. Under [`FitTo::Content`] they are centered on the
 /// union of their content, so each keeps its position relative to the other.
+/// Under [`FitTo::Optical`] that union is centered optically, toward the mean
+/// of the layers' painted centers: each layer counts once, so a foreground
+/// that paints more than its monochrome version does not outweigh it.
 fn shared_fit<'a>(fit: Fit, to: FitTo, layers: impl Iterator<Item = &'a Asset>) -> Fit {
-    if to != FitTo::Content {
+    if !matches!(to, FitTo::Content | FitTo::Optical) {
         return Fit { to, ..fit };
     }
+    let layers: Vec<&Asset> = layers.collect();
     let region = layers
+        .iter()
         .filter_map(|layer| layer.content_region(fit))
         .reduce(|a, b| Bounds {
             left: a.left.min(b.left),
@@ -1846,10 +1866,28 @@ fn shared_fit<'a>(fit: Fit, to: FitTo, layers: impl Iterator<Item = &'a Asset>) 
             right: a.right.max(b.right),
             bottom: a.bottom.max(b.bottom),
         });
-    Fit {
-        to: region.map_or(FitTo::ViewBox, FitTo::Region),
-        ..fit
-    }
+    let centers: Vec<(f32, f32)> = if to == FitTo::Optical {
+        layers
+            .iter()
+            .filter_map(|layer| layer.content_center(fit))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let to = match (region, centers.len()) {
+        (None, _) => FitTo::ViewBox,
+        (Some(region), 0) => FitTo::Region(region),
+        (Some(region), count) => {
+            let (x, y) = centers
+                .iter()
+                .fold((0.0, 0.0), |(x, y), center| (x + center.0, y + center.1));
+            FitTo::OpticalRegion {
+                region,
+                center: (x / count as f32, y / count as f32),
+            }
+        }
+    };
+    Fit { to, ..fit }
 }
 
 fn validate_resource_name(name: &str) -> Result<()> {

@@ -130,23 +130,38 @@ fn fit_to_content_previews_what_adaptive_writes_with_one_shared_placement() {
             to,
         ]
     };
-    succeeds(
-        &[&["adaptive"], &layers("content")[..], &["-o", "res"]].concat(),
-        dir,
-    );
-    succeeds(
-        &[&["preview"], &layers("content")[..], &["-o", "svgs.png"]].concat(),
-        dir,
-    );
-    succeeds(&["preview", "--res", "res", "-o", "res.png"], dir);
-    let from_svgs = fs::read(dir.join("svgs.png")).unwrap();
-    assert_eq!(from_svgs, fs::read(dir.join("res.png")).unwrap());
+    // Under optical the monochrome's off-centre dot pulls the shared
+    // placement toward it, so that sheet differs from the content one too.
+    let sheets: Vec<Vec<u8>> = ["content", "optical"]
+        .into_iter()
+        .map(|to| {
+            let (res, svgs, from_res) = (
+                format!("res-{to}"),
+                format!("svgs-{to}.png"),
+                format!("res-{to}.png"),
+            );
+            succeeds(
+                &[&["adaptive"], &layers(to)[..], &["-o", res.as_str()]].concat(),
+                dir,
+            );
+            succeeds(
+                &[&["preview"], &layers(to)[..], &["-o", svgs.as_str()]].concat(),
+                dir,
+            );
+            succeeds(&["preview", "--res", &res, "-o", &from_res], dir);
+            let from_svgs = fs::read(dir.join(&svgs)).unwrap();
+            assert_eq!(from_svgs, fs::read(dir.join(&from_res)).unwrap(), "{to}");
+            from_svgs
+        })
+        .collect();
+    assert_ne!(sheets[0], sheets[1]);
+    let from_svgs = &sheets[0];
     // And --fit-to reaches preview: the viewBox placement draws another sheet.
     succeeds(
         &[&["preview"], &layers("viewbox")[..], &["-o", "box.png"]].concat(),
         dir,
     );
-    assert_ne!(from_svgs, fs::read(dir.join("box.png")).unwrap());
+    assert_ne!(*from_svgs, fs::read(dir.join("box.png")).unwrap());
     // A raster layer cannot follow the move, as adaptive says.
     let output = vdt(
         &[

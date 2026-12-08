@@ -42,9 +42,21 @@ follow [Semantic Versioning](https://semver.org/).
   internal Rust API gains `FitTo`, a `Fit::to` field, and `Asset::content_region` for the
   shared placement; `inspect --format json` reports `fit_to` for an adaptive
   foreground.
+- `--fit-to optical`, wherever `--fit-to content` is accepted, centres the
+  content optically: it places it as `content` does, then moves it halfway
+  from the centre of its bounds toward the centre of its painted area, each
+  pixel weighted by its alpha. A triangle, play glyph, or map pin whose
+  weight sits to one side no longer looks low or off to that side; symmetric
+  art does not move. The shifted art stays inside the `--fit` square, scaled
+  down when the shift would push it past an edge, and `VDT019` measures it
+  where it lands. The foreground and monochrome share one placement, shifted
+  toward the mean of their painted centres. The Rust API gains
+  `FitTo::Optical`, `FitTo::OpticalRegion`, `OPTICAL_WEIGHT`, and
+  `Asset::content_center`.
 - `VDT028`, a note when a foreground's content sits more than 1dp off the
   layer's centre under the viewBox fit, naming the offset and suggesting
-  `--fit-to content`.
+  `--fit-to content`, or `--fit-to optical` for art whose weight sits to
+  one side.
 
 - `vdt inspect --as adaptive-foreground` reports where painted content sits
   whenever anything is painted, not only when `VDT019` fires: a `Safe zone:`

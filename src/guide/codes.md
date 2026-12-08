@@ -274,9 +274,11 @@ generated method, and the `ImageVector` target has the same one.
 Info. Adaptive foreground or monochrome content sits more than 1dp from the
 centre of the 108dp layer, because the art is off-centre in its viewBox and
 `--fit` centres the viewBox. The message names the offset. Pass
-`--fit-to content` to scale and centre the painted content instead, then
-inspect again, since `--fit` then sizes the content, and follow `VDT019`.
-With a monochrome layer, `adaptive` centres the two layers' combined
-content, so a pair whose combined content is already centred gains nothing.
-Keep the default when the offset is deliberate optical centring. Do not shift
-the viewBox by hand.
+`--fit-to content` to scale and centre the painted content instead, or
+`--fit-to optical` when its weight sits to one side, as a triangle's or a
+map pin's does, then inspect again, since `--fit` then sizes the content, and
+follow `VDT019`. With a monochrome layer, `adaptive` centres the two layers'
+combined content, so a pair whose combined content is already centred gains
+nothing. When the offset is deliberate optical centring, keep the default or
+use `--fit-to optical`, which centres optically by itself. Do not shift the
+viewBox by hand.

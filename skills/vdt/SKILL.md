@@ -59,7 +59,8 @@ base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
 ```
 
 If the installed binary will not start, for example with `GLIBC_... not found`
-on an older Linux, build from source as below instead.
+on an older Linux, delete `~/.local/bin/vdt` so it cannot shadow another
+install, and build from source as below instead.
 
 On Windows, hash the `.tar.gz` archive with `Get-FileHash -Algorithm SHA256`
 and compare it to the digest in the `.sha256` file. Extract only if they
@@ -91,8 +92,8 @@ canvas, so compare `left` with `viewport_width - right` and `top` with
 `viewport_height - bottom` (not `width`, which is pixels for a raster layer).
 An entry with `error` has no metrics; otherwise `null` bounds mean no painted
 content was measured.
-An SVG that cannot convert is not fitted, so its bounds are in its own
-viewport units. The bounds are a first check: they ignore clip paths and are
+For an SVG that cannot convert, the bounds are unfitted, in its own viewport
+units, and can miss content vdt could not read: fix compatibility first. The bounds are a first check: they ignore clip paths and are
 clamped to the source viewport before fitting, so preview clipped artwork,
 and artwork that crosses the SVG's viewBox, before calling it centred.
 

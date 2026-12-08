@@ -13,9 +13,10 @@ follow [Semantic Versioning](https://semver.org/).
   only that normalization is required. Text output from `inspect` and `check`
   shows it only when it is why `--strict` rejects a file; JSON
   output always includes it. With `--strict`, `inspect` and `check` print
-  `✗ Rejected by --strict` instead of `✓ VectorDrawable compatible` for a
-  file that needs normalization or converts only approximately, matching
-  their exit code. The converting commands' `--strict` error lists what would
+  `✗ Rejected by --strict: needs normalization` or
+  `✗ Rejected by --strict: converts only approximately` instead of a `✓`
+  verdict, matching their exit code, and a directory summary counts the files
+  `--strict` rejects. The converting commands' `--strict` error lists what would
   be rewritten, and says when a file is rejected for being approximate rather
   than for needing normalization.
 

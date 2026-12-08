@@ -4921,6 +4921,30 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
         stderr.contains(&format!("rejected by --strict ({listed})")),
         "{stderr}"
     );
+    for command in [&["compose", "--strict"][..], &["notification", "--strict"]] {
+        let (code, _, stderr) = run(command);
+        assert_eq!(code, Some(1), "{command:?}");
+        assert!(
+            stderr.contains(&format!("rejected by --strict ({listed})")),
+            "{command:?}: {stderr}"
+        );
+    }
+
+    // A directory summary counts what --strict rejects.
+    fs::write(
+        temp.path().join("plain.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0h2v2z"/></svg>"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(["check", "--strict"])
+        .arg(temp.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("1 exact\n"), "{stdout}");
+    assert!(stdout.contains("1 rejected by --strict\n"), "{stdout}");
 
     // When something else blocks exact conversion, rewriting the listed
     // constructs would not satisfy --strict, so the note stays out of text.
@@ -5019,6 +5043,15 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
         assert_eq!(
             entries[0]["diagnostics"][0]["message"],
             format!("uses constructs vdt rewrites without changing the drawing: {label}"),
+            "{stdout}"
+        );
+        // Lowering has no source location to give.
+        let (code, stdout, _) = run(&["check", "--strict"]);
+        assert_eq!(code, Some(2));
+        assert!(
+            stdout.contains(&format!(
+                "VDT011  uses constructs vdt rewrites without changing the drawing: {label}\n"
+            )),
             "{stdout}"
         );
     }

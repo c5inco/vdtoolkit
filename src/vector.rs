@@ -1702,6 +1702,9 @@ pub(crate) fn note_normalization(
         .find(|item| item.code == DiagnosticCode::NormalizationRequired)
     {
         Some(existing) => {
+            // Only this function writes VDT011, and no label contains the
+            // separator, so the message is the prefix and the list.
+            debug_assert!(existing.message.starts_with(NORMALIZED_PREFIX));
             let listed = existing
                 .message
                 .strip_prefix(NORMALIZED_PREFIX)

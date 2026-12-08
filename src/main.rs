@@ -719,7 +719,8 @@ fn rejected_by_strict(analysis: &Analysis) -> Error {
 }
 
 /// Print a converted file's warnings, and the flattening note a notification
-/// icon carries, with their codes. Normalization notes stay with `inspect`.
+/// icon carries, with their codes. Normalization notes are left to `inspect`
+/// and `check`, which print them in text only under `--strict`.
 fn print_findings(input: &Path, analysis: &Analysis) {
     print_diagnostics(input, &analysis.diagnostics, &[]);
 }
@@ -1551,7 +1552,7 @@ fn report(args: ReportArgs, inspect: bool) -> Result<Outcome> {
                 }
             }
             if reports.len() > 1 {
-                print_summary(&reports);
+                print_summary(&reports, &args);
             }
         }
     }
@@ -1684,7 +1685,7 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, args: &ReportArgs) {
     }
 }
 
-fn print_summary(reports: &[(&PathBuf, Result<AnalysisReport>)]) {
+fn print_summary(reports: &[(&PathBuf, Result<AnalysisReport>)], args: &ReportArgs) {
     let rasters = reports
         .iter()
         .filter(|(_, result)| {
@@ -1712,6 +1713,23 @@ fn print_summary(reports: &[(&PathBuf, Result<AnalysisReport>)]) {
     );
     println!("{} approximate", count(Compatibility::Approximate));
     println!("{} unsupported", count(Compatibility::Unsupported));
+    if args.strict {
+        // Files that convert but not exactly, which --strict counts as
+        // incompatible.
+        let rejected = reports
+            .iter()
+            .filter(|(_, result)| {
+                result.as_ref().is_ok_and(|analysis| {
+                    analysis.image.is_none()
+                        && analysis.compatibility != Compatibility::Exact
+                        && analysis
+                            .compatibility
+                            .is_convertible(args.allow_approximate)
+                })
+            })
+            .count();
+        println!("{rejected} rejected by --strict");
+    }
     if rasters > 0 {
         println!("{rasters} adaptive layer images");
     }

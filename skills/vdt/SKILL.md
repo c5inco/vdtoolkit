@@ -68,13 +68,15 @@ choosing, check it with `& "<dir>\vdt.exe" --version`, and ask them to add
 that directory to their user `PATH`; until a new shell picks that up, run it
 by full path.
 
-If `~/.local/bin` is not on `PATH`, prepend it for this session with
-`export PATH="$HOME/.local/bin:$PATH"`, and tell the user to add that line to
-their shell profile; do not edit the profile yourself. Then run
-`vdt --version` again. With Rust 1.85+, building from source also works:
+With Rust 1.85+, building from source also works:
 `cargo install --git https://github.com/c5inco/vdtoolkit --locked`, which
-installs into `~/.cargo/bin` (or `$CARGO_HOME/bin`); put that directory on
-`PATH` the same way if `vdt --version` still fails.
+installs into `~/.cargo/bin` (or `$CARGO_HOME/bin`).
+
+If the directory holding `vdt` is not on `PATH`, prepend it, as in
+`export PATH="$HOME/.local/bin:$PATH"`, and run `vdt --version` again. If each
+of your commands starts a new shell, repeat that `export` in every command
+that runs `vdt`, or call it by its full path. Tell the user to add the line
+to their shell profile; do not edit the profile yourself.
 
 ## Reading reports
 

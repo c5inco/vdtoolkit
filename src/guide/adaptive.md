@@ -72,6 +72,8 @@ does not count. Do not shift the viewBox by hand.
 - A small offset can be deliberate optical centring, such as a play triangle
   nudged right. Keep the default then.
 - The background always places its viewBox.
+- It needs the foreground and any monochrome layer as SVGs: a raster layer
+  is copied unchanged, so it could not move to stay aligned.
 
 ## Fitting a background SVG: `--background-fit`
 

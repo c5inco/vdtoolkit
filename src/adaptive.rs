@@ -159,7 +159,8 @@ pub enum FitTo {
     #[default]
     #[serde(rename = "viewbox")]
     ViewBox,
-    /// The painted content: the bounds of what it paints, limited to the
+    /// The painted content of a foreground or monochrome layer; a background
+    /// is always placed by its viewBox. The bounds of what it paints, limited to the
     /// viewBox and measured by rendering so clips and masks count, are
     /// scaled into the square and centered on the canvas. Paint past the viewBox
     /// stays hidden, as it is in the SVG. Artwork with nothing painted falls
@@ -354,12 +355,24 @@ fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
 /// paints, about 0.15dp once a 66dp fit scales it.
 pub(crate) fn painted_bounds(drawable: &VectorDrawable, geometry: Bounds) -> Option<Bounds> {
     // A clip that leaves a small part of the geometry is measured coarsely
-    // at first, so measure again over what the first pass found.
+    // at first, so measure again over what the first pass found. The first
+    // pass can miss a faint antialiased edge pixel, so the second looks one
+    // first-pass pixel further on every side.
     let first = painted_within(drawable, geometry)?;
     if first == geometry {
         return Some(first);
     }
-    painted_within(drawable, first)
+    let pad = (geometry.right - geometry.left).max(geometry.bottom - geometry.top)
+        / crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS as f32;
+    painted_within(
+        drawable,
+        Bounds {
+            left: (first.left - pad).max(geometry.left),
+            top: (first.top - pad).max(geometry.top),
+            right: (first.right + pad).min(geometry.right),
+            bottom: (first.bottom + pad).min(geometry.bottom),
+        },
+    )
 }
 
 /// One measuring pass of [`painted_bounds`] over `region`.
@@ -384,7 +397,8 @@ fn painted_within(drawable: &VectorDrawable, region: Bounds) -> Option<Bounds> {
     // past the region, which is past the viewBox; only the region counts.
     // A partial last row or column is left out, since it can hold paint
     // past the viewBox alone; content reaching it is within a pixel of the
-    // edge, which the measure snaps to anyway.
+    // edge, which the measure snaps to anyway. The measure resolves one
+    // pixel, so a region thinner than that is measured as one pixel.
     let width = ((region.right - region.left) * scale).floor().max(1.0) as u32;
     let height = ((region.bottom - region.top) * scale).floor().max(1.0) as u32;
     let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);

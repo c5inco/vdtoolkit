@@ -3424,6 +3424,26 @@ fn fit_to_content_centers_off_center_artwork_on_the_layer() {
         assert!((actual - expected).abs() < 0.2, "{square:?}");
     }
 
+    // A background is always placed by its viewBox, so the bar stays where
+    // the viewBox puts it and VDT023 describes the crop of that placement.
+    let background = |to| {
+        let mut asset = vdtoolkit::convert(source).unwrap();
+        asset
+            .to_icon(
+                vdtoolkit::IconKind::AdaptiveBackground,
+                vdtoolkit::Fit {
+                    to,
+                    ..vdtoolkit::Fit::cover(vdtoolkit::ADAPTIVE_ICON_SIZE)
+                },
+            )
+            .unwrap();
+        asset.to_xml()
+    };
+    assert_eq!(
+        background(vdtoolkit::FitTo::Content),
+        background(vdtoolkit::FitTo::ViewBox)
+    );
+
     // Under the viewBox fit the same artwork is noted as off-center.
     let mut asset = vdtoolkit::convert(source).unwrap();
     asset

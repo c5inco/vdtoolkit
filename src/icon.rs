@@ -146,6 +146,12 @@ impl Asset {
                 }
             }
             IconKind::AdaptiveBackground => {
+                // A background is placed by its viewBox: it is meant to fill
+                // the layer, and VDT023 measures the crop of that placement.
+                let fit = Fit {
+                    to: FitTo::ViewBox,
+                    ..fit
+                };
                 // The fit replaces the source viewport with the canvas, so
                 // what it crops has to be measured before it runs.
                 let cropped = fit.cropped(
@@ -246,8 +252,9 @@ impl Asset {
             location: None,
             suggestion: Some(
                 "Pass --fit-to content to scale and center the painted content instead, then \
-                 inspect again: --fit then sizes the content, not the viewBox. Keep the \
-                 viewBox fit if the offset is deliberate optical centering."
+                 inspect again: --fit then sizes the content, not the viewBox. It needs the \
+                 foreground and any monochrome layer as SVGs. Keep the viewBox fit if the \
+                 offset is deliberate optical centering."
                     .to_owned(),
             ),
         })

@@ -33,7 +33,9 @@ Stop and ask the user whether to install it. Do not fall back to writing
 `<vector>` XML or `ImageVector` code yourself. If they cannot or will not
 install it, say what you would have generated and leave it to them.
 
-With their agreement, install a release binary into `~/.local/bin`. Assets
+If `~/.local/bin/vdt` already exists, it is only missing from `PATH`: run it
+and skip to adding the directory to `PATH` below, rather than reinstalling.
+Otherwise, with their agreement, install a release binary there. Assets
 are named `vdtoolkit-<tag>-<target>.tar.gz`, each with a `.sha256` beside it;
 targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
 `x86_64-unknown-linux-gnu` (glibc only), and `x86_64-pc-windows-msvc`. On a
@@ -80,8 +82,8 @@ own viewport units. The bounds are a first check: they ignore clip paths and
 are clamped to the source viewport before fitting, so preview clipped artwork,
 and artwork that crosses the SVG's viewBox, before calling it centred. For an adaptive
 foreground, `VDT019` also says how far the painted content reaches from the
-centre. For an SVG its suggestion names a `--fit` that keeps it inside the
-safe zone; a PNG or WebP layer is never scaled, so its artwork has to be
+centre. For an SVG its suggestion names a `--fit` that should keep it inside
+the safe zone; inspect again with that fit before generating. A PNG or WebP layer is never scaled, so its artwork has to be
 redrawn smaller on the same canvas.
 
 ## Rules

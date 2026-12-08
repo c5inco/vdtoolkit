@@ -814,6 +814,7 @@ fn rank(dir: &str, kind: &str) -> Option<Rank> {
     if !(qualifiers.is_empty() || qualifiers.starts_with('-')) {
         return None;
     }
+    // Densities in dots per inch; an unqualified folder is mdpi.
     let (mut light, mut density, mut version) = (0, 160, 0);
     for qualifier in qualifiers.split('-').skip(1) {
         density = match qualifier {
@@ -823,14 +824,14 @@ fn rank(dir: &str, kind: &str) -> Option<Rank> {
                 light = 1;
                 density
             }
-            "anydpi" => 1000,
-            "xxxhdpi" => 640,
+            "anydpi" => ANYDPI,
+            "xxxhdpi" => DEVICE_DPI,
             "xxhdpi" => 480,
             "xhdpi" => 320,
             "hdpi" => 240,
             "mdpi" => 160,
             "ldpi" => 120,
-            "nodpi" => 100,
+            "nodpi" => 0,
             _ => match (
                 qualifier.strip_prefix('v').map(str::parse::<u32>),
                 // A density given in dots per inch, such as 560dpi.
@@ -840,15 +841,28 @@ fn rank(dir: &str, kind: &str) -> Option<Rank> {
                     version = api;
                     density
                 }
-                (_, Some(Ok(dpi))) => dpi.min(999),
+                (_, Some(Ok(dpi))) => dpi.min(ANYDPI - 1),
                 // Night, locale, orientation, and other qualifiers describe
                 // some other configuration.
                 (_, _) => return None,
             },
         };
     }
+    // Android takes an exact density first, then the closest higher one,
+    // which it scales down, and only then the closest lower one.
+    let density = match density {
+        ANYDPI => u32::MAX,
+        dpi if dpi >= DEVICE_DPI => u32::MAX - 1 - (dpi - DEVICE_DPI),
+        dpi => dpi,
+    };
     Some((light, density, version))
 }
+
+/// The density of the xxxhdpi device preview resolves resources for.
+const DEVICE_DPI: u32 = 640;
+
+/// Stands for `anydpi`, which a vector in it matches at every density.
+const ANYDPI: u32 = 65_535;
 
 /// How many dp on the 108dp layer one device dp covers.
 ///
@@ -1117,6 +1131,9 @@ mod tests {
     #[test]
     fn ranks_the_folder_a_high_density_device_picks() {
         assert!(rank("mipmap-anydpi-v26", "mipmap") > rank("mipmap-xxxhdpi", "mipmap"));
+        assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-700dpi", "mipmap"));
+        assert!(rank("mipmap-700dpi", "mipmap") > rank("mipmap-800dpi", "mipmap"));
+        assert!(rank("mipmap-800dpi", "mipmap") > rank("mipmap-560dpi", "mipmap"));
         assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-560dpi", "mipmap"));
         assert!(rank("mipmap-560dpi", "mipmap") > rank("mipmap-xxhdpi", "mipmap"));
         assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-hdpi", "mipmap"));

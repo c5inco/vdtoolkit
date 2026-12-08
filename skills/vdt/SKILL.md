@@ -83,7 +83,8 @@ fitted with `cover` can overflow the layer, and its bounds do not account for
 that crop.) For an SVG that converts, the bounds are in dp on the icon's
 canvas, so compare `left` with `viewport_width - right` and `top` with
 `viewport_height - bottom` (not `width`, which is pixels for a raster layer).
-`null` bounds mean nothing is painted.
+An entry with `error` has no metrics; otherwise `null` bounds mean no painted
+content was measured.
 An SVG that cannot convert is not fitted, so its bounds are in its own
 viewport units. The bounds are a first check: they ignore clip paths and are
 clamped to the source viewport before fitting, so preview clipped artwork,

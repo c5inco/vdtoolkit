@@ -40,7 +40,8 @@ Otherwise stop and ask the user whether to install it. Do not fall back to
 writing `<vector>` XML or `ImageVector` code yourself. If they cannot or will
 not install it, say what you would have generated and leave it to them.
 
-With their agreement, install a release binary into `~/.local/bin`. Assets
+With their agreement, install a release binary: on macOS or Linux into
+`~/.local/bin`, on Windows into a directory the user chooses. Assets
 are named `vdtoolkit-<tag>-<target>.tar.gz`, each with a `.sha256` beside it;
 targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
 `x86_64-unknown-linux-gnu` (glibc only), and `x86_64-pc-windows-msvc`. On a
@@ -56,7 +57,8 @@ base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
 ([ -n "$tag" ] || { echo "set tag=vX.Y.Z from the releases page" >&2; exit 1; }
   dir=$(mktemp -d) && cd "$dir" &&
   curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256" &&
-  shasum -a 256 -c "$name.tar.gz.sha256" &&  # Linux: sha256sum -c
+  if command -v sha256sum >/dev/null; then sha256sum -c "$name.tar.gz.sha256"
+  else shasum -a 256 -c "$name.tar.gz.sha256"; fi &&
   tar -xzf "$name.tar.gz" && "$name/vdt" --version &&
   mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt)
 ```
@@ -69,19 +71,23 @@ On Windows, in PowerShell, download the archive and its checksum, check the
 archive, and extract it with the `tar` that ships with Windows 10 and later:
 
 ```powershell
-$tag = "vX.Y.Z"  # the latest tag on the releases page
+$ErrorActionPreference = 'Stop'
+$tag = gh release view --repo c5inco/vdtoolkit --json tagName -q .tagName  # or set it from the releases page
 $f = "vdtoolkit-$tag-x86_64-pc-windows-msvc.tar.gz"
 $base = "https://github.com/c5inco/vdtoolkit/releases/download/$tag"
 Invoke-WebRequest "$base/$f" -OutFile $f
 Invoke-WebRequest "$base/$f.sha256" -OutFile "$f.sha256"
-(Get-FileHash $f -Algorithm SHA256).Hash -eq ((Get-Content "$f.sha256") -split '\s+')[0]
-tar -xzf $f   # only if the line above printed True
+if ((Get-FileHash $f -Algorithm SHA256).Hash -eq ((Get-Content "$f.sha256") -split '\s+')[0]) {
+  tar -xzf $f
+} else { throw "checksum mismatch for $f" }
 ```
 
 The binary is `vdtoolkit-<tag>-x86_64-pc-windows-msvc\vdt.exe`: move it to a
 directory of the user's choosing, check it with `& "<dir>\vdt.exe" --version`,
 and ask them to add that directory to their user `PATH`; until a new shell
-picks that up, run it by full path.
+picks that up, run it by full path. If it will not start because
+`VCRUNTIME140.dll` is missing, the user needs the Microsoft Visual C++
+Redistributable, or can build from source as below.
 
 With Rust 1.85+, building from source also works:
 `cargo install --git https://github.com/c5inco/vdtoolkit --locked`, which

@@ -29,7 +29,8 @@ If the installed `vdt` has no `guide` command, it predates it: use
 
 ## If vdt is not installed
 
-On macOS or Linux, first run `"$HOME/.local/bin/vdt" --version`; on Windows,
+On macOS or Linux, first run `"$HOME/.local/bin/vdt" --version` and
+`"${CARGO_HOME:-$HOME/.cargo}/bin/vdt" --version`; on Windows,
 try `vdt.exe` in the directory it was installed to before. If that works, vdt
 is only missing from `PATH`: skip to adding the directory to `PATH` below.
 
@@ -56,6 +57,9 @@ base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
   tar -xzf "$name.tar.gz" &&
   mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt)
 ```
+
+If the installed binary will not start, for example with `GLIBC_... not found`
+on an older Linux, build from source as below instead.
 
 On Windows, hash the `.tar.gz` archive with `Get-FileHash -Algorithm SHA256`
 and compare it to the digest in the `.sha256` file. Extract only if they

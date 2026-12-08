@@ -25,6 +25,20 @@ follow [Semantic Versioning](https://semver.org/).
   layer's centre under the viewBox fit, naming the offset and suggesting
   `--fit-to content`.
 
+- `vdt inspect --as adaptive-foreground` reports where painted content sits
+  whenever anything is painted, not only when `VDT019` fires: a `Safe zone:`
+  line in text and a `safe_zone` object in JSON (`check` includes it in JSON
+  too) with `reach` (dp from the centre) and `margin` (dp inside the 33dp
+  safe radius, negative past it). For SVG art it adds `max_fit`, the largest
+  whole-dp `--fit` with no `VDT019`, and `recommended_fit`, the largest fit
+  that keeps the content within `recommended_reach` (30dp), a heuristic for
+  comfortable room rather than an Android rule. A raster foreground gets no
+  fits, since vdt never rescales it. The JSON change is additive. The Rust
+  API gains `Analysis::safe_zone`, `SafeZone`, and
+  `ADAPTIVE_ICON_RECOMMENDED_REACH`; the new public field breaks code that
+  builds `Analysis` with a struct literal or destructures it exhaustively.
+
+
 ### Changed
 
 - `content_bounds` of a fitted icon are clamped to its canvas, as they are
@@ -55,6 +69,12 @@ follow [Semantic Versioning](https://semver.org/).
   its viewport, so `VDT020` can now report the gaps that leaves.
   `content_bounds` keep their meaning: painted bounds limited to the viewport,
   which is now also what the fitted drawable paints.
+
+- `VDT019`'s suggested `--fit` agrees with the check. It aimed at exactly
+  33dp while the check allows half a dp for antialiasing, so it could name a
+  fit one dp smaller than the largest that passes. The fit is now found by
+  rendering the layer at the candidate fits, and the suggestion also names the
+  recommended fit.
 
 ### Changed
 

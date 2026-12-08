@@ -110,7 +110,7 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 | `--background <svg>`, `--background-color <#RRGGBB>`, or `--background-image <png\|webp\|jpg>` | Required background layer (vector drawable, color resource, or raster image in `mipmap-nodpi/`). Animated WebPs and `--legacy` with raster backgrounds are rejected. |
 | `--background-fit cover\|contain` | How a background SVG scales onto the 108dp layer (`cover` by default so non-square art fills every edge; `contain` letterboxes). |
 | `--monochrome <svg>` or `--monochrome-image <png\|webp>` | Optional monochrome layer for Android 13+ themed icons. |
-| `--fit <dp>` | Centered square that *vector* foreground and monochrome artwork is scaled to fit on the 108dp layer (default `108`). Circular launcher masks show a 36dp radius, so a round mark can fill `66` while a full-bleed square mark needs ~`47`. |
+| `--fit <dp>` | Centered square that *vector* foreground and monochrome artwork is scaled to fit on the 108dp layer (default `108`). Circular launcher masks show a 36dp radius, so a round mark can fill `66` while a full-bleed square mark needs ~`47`. `inspect --as adaptive-foreground` reports the content's reach and margin, the largest fit without `VDT019`, and a heuristic recommended fit. |
 | `--fit-to viewbox\|content` | What `--fit` scales and centers: the SVG's viewBox (default) or its painted content, for art drawn off-center in its viewBox. Under `content` the foreground and monochrome share one placement, centered on the union of their content, and paint past the viewBox stays hidden. `content` needs the foreground and any monochrome layer as SVGs, since a raster layer cannot be moved to match. |
 | `--name <name>` | Resource name (`ic_launcher` by default). |
 | `--legacy` | Also write a pre-API 26 48dp icon (`mipmap/<name>.xml`, or `mipmap-anydpi-v24/` plus density WebPs for API 21–23 when the vector uses API 24 features), removing conflicting legacy mipmap files. |
@@ -118,7 +118,7 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 
 | Code | Meaning |
 | --- | --- |
-| `VDT019` | Foreground/monochrome painted pixels extend past the 33dp keyline radius (note) or 36dp circular mask radius (warning); names the `--fit` that brings it inside. |
+| `VDT019` | Foreground/monochrome painted pixels extend past the 33dp keyline radius (note) or 36dp circular mask radius (warning); names the largest `--fit` that brings it inside and a smaller recommended one. |
 | `VDT020` | Warning: background leaves part of the 108dp layer unpainted. |
 | `VDT023` | Note: non-square background SVG was cropped by `--background-fit cover` (with crop percentage). |
 | `VDT024` | Warning: raster layer image is not square and will be stretched by Android. |

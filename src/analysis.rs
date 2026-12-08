@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::adaptive::SafeZone;
 use crate::bitmap::ImageFormat;
 
 /// How faithfully an SVG can be represented as a VectorDrawable.
@@ -56,6 +57,12 @@ pub struct Analysis {
     /// 108dp layer, and [`Metrics::content_bounds`] are dp on that layer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageFormat>,
+    /// How far an adaptive foreground or monochrome layer's painted content
+    /// reaches, and the fits that keep it inside the safe circle. Set for
+    /// [`crate::IconKind::AdaptiveForeground`] with painted content; omitted
+    /// from JSON otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_zone: Option<SafeZone>,
 }
 
 /// Measurements collected while analyzing an SVG.
@@ -143,9 +150,10 @@ impl Serialize for AnalysisReport {
             diagnostics,
             metrics,
             image,
+            safe_zone,
         } = &self.analysis;
-        let mut report =
-            serializer.serialize_struct("Analysis", if image.is_some() { 5 } else { 4 })?;
+        let fields = 4 + usize::from(image.is_some()) + usize::from(safe_zone.is_some());
+        let mut report = serializer.serialize_struct("Analysis", fields)?;
         report.serialize_field("compatibility", compatibility)?;
         report.serialize_field("minimum_api", minimum_api)?;
         report.serialize_field("diagnostics", diagnostics)?;
@@ -155,6 +163,9 @@ impl Serialize for AnalysisReport {
         )?;
         if let Some(image) = image {
             report.serialize_field("image", image)?;
+        }
+        if let Some(safe_zone) = safe_zone {
+            report.serialize_field("safe_zone", safe_zone)?;
         }
         report.end()
     }

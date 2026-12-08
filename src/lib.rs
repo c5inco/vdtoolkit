@@ -28,9 +28,10 @@ use std::path::Path;
 
 #[doc(hidden)]
 pub use adaptive::{
-    ADAPTIVE_ICON_MASK_RADIUS, ADAPTIVE_ICON_SAFE_RADIUS, ADAPTIVE_ICON_SAFE_ZONE,
-    ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_VISIBLE_DIAMETER, Fit, FitMode, FitTo, LEGACY_ICON_DENSITIES,
-    LEGACY_ICON_KEYLINE, LEGACY_ICON_SIZE, adaptive_icon_xml, color_resource_xml,
+    ADAPTIVE_ICON_MASK_RADIUS, ADAPTIVE_ICON_RECOMMENDED_REACH, ADAPTIVE_ICON_SAFE_RADIUS,
+    ADAPTIVE_ICON_SAFE_ZONE, ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_VISIBLE_DIAMETER, Fit, FitMode,
+    FitTo, LEGACY_ICON_DENSITIES, LEGACY_ICON_KEYLINE, LEGACY_ICON_SIZE, SafeZone,
+    adaptive_icon_xml, color_resource_xml,
 };
 #[doc(hidden)]
 pub use analysis::{
@@ -223,6 +224,10 @@ impl Asset {
     /// off-center in its viewBox. The viewBox clip still applies, so the
     /// layer shows what the SVG shows. This applies to whatever layer it is
     /// given; [`Asset::to_icon`] is what keeps a background on its viewBox.
+    ///
+    /// Fitting clears [`Analysis::safe_zone`], any `VDT019`, and any `VDT028`,
+    /// which describe an earlier placement; call [`Asset::to_icon`] to measure
+    /// the new one.
     pub fn fit_adaptive_layer(&mut self, fit: Fit) -> Result<()> {
         if !(fit.size > 0.0 && fit.size <= adaptive::ADAPTIVE_ICON_SIZE) {
             return Err(Error::InvalidInput(format!(
@@ -328,10 +333,18 @@ impl Asset {
             fit.placement(metrics.viewport_width, metrics.viewport_height, canvas);
         let clipped = adaptive::fit_square(&mut self.drawable, canvas, fit);
         // The canvas replaces the source size, so a large-dimensions warning
-        // about the source no longer describes the output.
+        // about the source no longer describes the output, and reach and
+        // centring measured at an earlier placement no longer describe this
+        // one.
         self.analysis.diagnostics.retain(|diagnostic| {
-            diagnostic.code.as_str() != DiagnosticCode::LargeDimensions.as_str()
+            ![
+                DiagnosticCode::LargeDimensions.as_str(),
+                DiagnosticCode::OutsideSafeZone.as_str(),
+                DiagnosticCode::OffCenterContent.as_str(),
+            ]
+            .contains(&diagnostic.code.as_str())
         });
+        self.analysis.safe_zone = None;
         let metrics = &mut self.analysis.metrics;
         metrics.width = canvas;
         metrics.height = canvas;
@@ -382,20 +395,7 @@ impl Asset {
     /// the artwork inside it, so a round logo would look like it leaves the
     /// safe zone when it does not.
     pub fn painted_reach(&self) -> Option<f32> {
-        let size = bitmap::ADAPTIVE_ICON_MAX_PIXELS;
-        let pixmap = render::render(&self.drawable, size, size)?;
-        pixmap
-            .pixels()
-            .iter()
-            .enumerate()
-            .filter(|(_, pixel)| pixel.alpha() > adaptive::PAINTED_ALPHA)
-            .map(|(index, _)| {
-                let index = index as u32;
-                adaptive::reach_dp(index % size, index / size, size, size)
-            })
-            .fold(None, |best: Option<f32>, reach| {
-                Some(best.map_or(reach, |best| best.max(reach)))
-            })
+        adaptive::painted_reach(&self.drawable)
     }
 
     /// Whether a fitted adaptive layer paints every pixel of the 108dp layer.
@@ -572,6 +572,7 @@ impl Asset {
                 diagnostics,
                 metrics,
                 image: None,
+                safe_zone: None,
             },
             declared_size: true,
             short_paths: false,
@@ -713,6 +714,10 @@ fn analyze_layer_as(source: &[u8], kind: IconKind) -> Result<AnalysisReport> {
                 ..Metrics::default()
             },
             image: Some(image.format),
+            safe_zone: (layer == bitmap::LayerKind::Foreground)
+                .then_some(image.reach)
+                .flatten()
+                .map(adaptive::SafeZone::measured),
         },
         0,
     ))

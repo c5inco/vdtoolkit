@@ -134,6 +134,7 @@ pub(crate) fn process_as(
             diagnostics,
             metrics,
             image: None,
+            safe_zone: None,
         },
         drawable: keep_drawable.then_some(drawable).flatten(),
         declared_size: ["width", "height"]

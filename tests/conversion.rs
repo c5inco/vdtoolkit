@@ -2217,12 +2217,110 @@ fn measures_how_far_a_foreground_reaches_from_the_centre() {
     assert_eq!(square_finding.len(), 1);
     assert_eq!(square_finding[0].0, "Warning");
     assert!(
-        square_finding[0].1.contains("--fit 56"),
+        square_finding[0]
+            .1
+            .contains("--fit 57 or smaller; --fit 51 leaves"),
         "{}",
         square_finding[0].1
     );
-    // Taking that advice clears it.
-    assert!(codes(square, 56.0).is_empty());
+    // Taking that advice clears it, and it is the largest fit that does: the
+    // finding tolerates half a dp of antialiasing, so a suggestion aimed at
+    // exactly 33dp would undersell the fit by one.
+    assert!(codes(square, 57.0).is_empty());
+    assert!(!codes(square, 58.0).is_empty());
+
+    // Inside the circle there is no finding, but the layer still reports how
+    // far it reaches, the fit that would reach the limit, and a smaller
+    // recommended fit that leaves room.
+    let zone = |svg: &[u8], fit: f32| {
+        let mut asset = vdtoolkit::convert(svg).unwrap();
+        asset
+            .to_icon(
+                vdtoolkit::IconKind::AdaptiveForeground,
+                vdtoolkit::Fit::contain(fit),
+            )
+            .unwrap();
+        asset.analysis.safe_zone.expect("painted foreground")
+    };
+    let small = zone(square, 40.0);
+    assert!(codes(square, 40.0).is_empty());
+    assert!((small.reach - 23.6).abs() < 0.3, "{small:?}");
+    assert!(
+        (small.margin + small.reach - 33.0).abs() < 1e-4,
+        "{small:?}"
+    );
+    assert_eq!(small.max_fit, Some(57.0));
+    assert_eq!(small.recommended_fit, Some(51.0));
+    assert_eq!(small.recommended_reach, 30.0);
+    // The recommendation is measured too: its reach is within 30dp, one more
+    // dp is not.
+    assert!(reach(square, 51.0) <= 30.0);
+    assert!(reach(square, 52.0) > 30.0);
+    // The advice does not depend on the fit it was measured at.
+    assert_eq!(zone(square, 66.0).max_fit, Some(57.0));
+    // The fit clips paint past the viewBox, so through the CLI the content
+    // always shrinks into the circle. A library region fit centred on the
+    // viewBox's bottom-right corner is what can keep it out. Scaling half a
+    // viewBox unit into the square covers the layer at every fit, so there
+    // is no fit to suggest, rather than a fit of 1 that fails too.
+    let corner = |units: f32| {
+        let at = |unit: f32| 53.5 + unit / 24.0;
+        let full = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24"/></svg>"##;
+        let mut asset = vdtoolkit::convert(full).unwrap();
+        let region = vdtoolkit::Bounds {
+            left: at(24.0 - units),
+            top: at(24.0 - units),
+            right: at(24.0),
+            bottom: at(24.0),
+        };
+        let fit = vdtoolkit::Fit {
+            to: vdtoolkit::FitTo::Region(region),
+            ..vdtoolkit::Fit::contain(1.0)
+        };
+        asset
+            .to_icon(vdtoolkit::IconKind::AdaptiveForeground, fit)
+            .unwrap();
+        asset
+    };
+    let flooded = corner(0.5);
+    let nothing = flooded.analysis.safe_zone.unwrap();
+    assert_eq!((nothing.max_fit, nothing.recommended_fit), (None, None));
+    let finding = flooded
+        .analysis
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_str() == "VDT019")
+        .unwrap();
+    assert!(
+        finding
+            .suggestion
+            .as_deref()
+            .unwrap()
+            .starts_with("No --fit"),
+        "{finding:?}"
+    );
+    // A slightly larger region puts the content about 31.6dp out at --fit 1:
+    // inside VDT019's limit, past the recommendation's 30dp, and past both
+    // at --fit 2, so the ceiling stands alone.
+    let lone = corner(1.05).analysis.safe_zone.unwrap();
+    assert!((30.5..32.5).contains(&lone.reach), "{lone:?}");
+    assert_eq!((lone.max_fit, lone.recommended_fit), (Some(1.0), None));
+
+    // Placing the layer again invalidates what was measured at the old fit.
+    let mut asset = vdtoolkit::convert(square).unwrap();
+    let foreground = vdtoolkit::IconKind::AdaptiveForeground;
+    asset
+        .to_icon(foreground, vdtoolkit::Fit::contain(66.0))
+        .unwrap();
+    assert!(!asset.analysis.diagnostics.is_empty());
+    // The layer is already 108dp, so this halves it: the art lands at about
+    // 33dp across, well inside, yet nothing is re-measured.
+    asset
+        .fit_adaptive_layer(vdtoolkit::Fit::contain(54.0))
+        .unwrap();
+    assert!(asset.analysis.safe_zone.is_none());
+    assert!(asset.analysis.diagnostics.is_empty());
+    assert_eq!(zone(round, 66.0).max_fit, Some(66.0));
 
     // Between the mask and the safe zone the finding is a note, not a warning:
     // a circular mask still shows it, another mask may not.
@@ -3378,6 +3476,61 @@ fn assert_all_close(actual: &[f32], expected: &[f32]) {
     for (a, e) in actual.iter().zip(expected) {
         assert!((a - e).abs() < 1e-3, "{actual:?} is not {expected:?}");
     }
+}
+
+#[test]
+fn safe_zone_fits_are_content_fits_under_fit_to_content() {
+    // The same off-centre bar as below. Under a content fit it is centred,
+    // `fit` wide and half as tall, so its corners reach about 0.559 × fit:
+    // VDT019's 33.5dp allows about 59, the 30dp recommendation about 53. A
+    // viewBox fit leaves it off-centre, which gives different fits.
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="50" width="20" height="10"/></svg>"##;
+    let content = |size: f32| vdtoolkit::Fit {
+        to: vdtoolkit::FitTo::Content,
+        ..vdtoolkit::Fit::contain(size)
+    };
+    let placed = |fit: vdtoolkit::Fit| {
+        let mut asset = vdtoolkit::convert(source).unwrap();
+        asset
+            .to_icon(vdtoolkit::IconKind::AdaptiveForeground, fit)
+            .unwrap();
+        asset
+    };
+    let zone = placed(content(40.0)).analysis.safe_zone.unwrap();
+    let (max, recommended) = (zone.max_fit.unwrap(), zone.recommended_fit.unwrap());
+    assert!((58.0..=60.0).contains(&max), "{zone:?}");
+    assert!((52.0..=54.0).contains(&recommended), "{zone:?}");
+    // Checked against content fits made directly at those sizes.
+    let flagged = |size: f32| {
+        placed(content(size))
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "VDT019")
+    };
+    assert!(!flagged(max) && flagged(max + 1.0), "{zone:?}");
+    let reach = |size: f32| placed(content(size)).painted_reach().unwrap();
+    assert!(reach(recommended) <= 30.0 && reach(recommended + 1.0) > 30.0);
+    // The advice is the content's, not the viewBox's.
+    let viewbox = placed(vdtoolkit::Fit::contain(40.0))
+        .analysis
+        .safe_zone
+        .unwrap();
+    assert_ne!(viewbox.max_fit, zone.max_fit, "{viewbox:?}");
+
+    // Placing the layer again drops the off-centre note made for the old
+    // placement, along with the safe zone.
+    let mut asset = placed(vdtoolkit::Fit::contain(66.0));
+    let has = |asset: &vdtoolkit::Asset, code: &str| {
+        asset
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == code)
+    };
+    assert!(has(&asset, "VDT028"));
+    asset.fit_adaptive_layer(content(54.0)).unwrap();
+    assert!(!has(&asset, "VDT028") && asset.analysis.safe_zone.is_none());
 }
 
 #[test]
@@ -5369,13 +5522,16 @@ fn icon_kinds_add_coded_findings_without_changing_compatibility() {
     );
     assert_eq!(
         outside.suggestion.as_deref(),
-        Some("Scale the artwork into the circle with --fit 56 or smaller.")
+        Some(
+            "Scale the artwork into the circle with --fit 57 or smaller; --fit 51 leaves it \
+             comfortable room (a heuristic: content within 30dp of the centre)."
+        )
     );
     let mut asset = vdtoolkit::convert(logo).unwrap();
     asset
         .to_icon(
             vdtoolkit::IconKind::AdaptiveForeground,
-            vdtoolkit::Fit::contain(56.0),
+            vdtoolkit::Fit::contain(57.0),
         )
         .unwrap();
     assert!(
@@ -5815,12 +5971,51 @@ fn cli_inspect_as_reports_icon_findings_without_writing() {
         "{stdout}"
     );
     assert!(stdout.contains("Viewport: 108 × 108"), "{stdout}");
-    let (code, stdout, _) = run(&["check", "--as", "adaptive-foreground", "--fit", "56"]);
+    let (code, stdout, _) = run(&["check", "--as", "adaptive-foreground", "--fit", "57"]);
     assert_eq!(code, Some(0));
     assert!(!stdout.contains("VDT019"), "{stdout}");
+    // Well inside the circle there is no finding, but inspect still says how
+    // far the content reaches and which fits to use, in text and JSON.
+    let (code, stdout, _) = run(&["inspect", "--as", "adaptive-foreground", "--fit", "40"]);
+    assert_eq!(code, Some(0));
+    assert!(!stdout.contains("VDT019  "), "{stdout}");
+    assert!(
+        stdout.contains("Safe zone: content reaches 23.") && stdout.contains("dp inside the 33dp"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "Fit: --fit 57 is the largest without VDT019; --fit 51 is recommended (a heuristic: \
+             content within 30dp of the centre)"
+        ),
+        "{stdout}"
+    );
+    let (_, stdout, _) = run(&[
+        "inspect",
+        "--as",
+        "adaptive-foreground",
+        "--fit",
+        "40",
+        "--format",
+        "json",
+    ]);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let zone = &report[0]["safe_zone"];
+    let reach = zone["reach"].as_f64().unwrap();
+    assert!((23.0..24.0).contains(&reach), "{zone}");
+    assert!(
+        (zone["margin"].as_f64().unwrap() - (33.0 - reach)).abs() < 0.05,
+        "{zone}"
+    );
+    assert_eq!(zone["max_fit"], 57.0);
+    assert_eq!(zone["recommended_fit"], 51.0);
+    assert_eq!(zone["recommended_reach"], 30.0);
     let (_, stdout, _) = run(&["inspect", "--format", "json"]);
     assert!(!stdout.contains("\"icon\""), "{stdout}");
     assert!(!stdout.contains("VDT02"), "{stdout}");
+    assert!(!stdout.contains("safe_zone"), "{stdout}");
+    let (_, stdout, _) = run(&["inspect", "--as", "adaptive-background", "--format", "json"]);
+    assert!(!stdout.contains("safe_zone"), "{stdout}");
 
     // --fit needs a kind, and must fit the kind's canvas.
     let (code, _, stderr) = run(&["inspect", "--fit", "20"]);
@@ -5974,6 +6169,22 @@ fn cli_inspect_as_reports_raster_foreground_findings_without_writing() {
     assert_eq!(report[0]["image"], "png");
     assert_eq!(report[0]["compatibility"], "not_applicable");
     assert!(json_codes(&stdout).is_empty(), "{stdout}");
+    // A raster layer reports how far it reaches, the 30dp disc 3dp inside the
+    // safe circle, but no fit: vdt never rescales it.
+    let zone = &report[0]["safe_zone"];
+    assert!(
+        (zone["reach"].as_f64().unwrap() - 30.0).abs() < 0.5,
+        "{zone}"
+    );
+    assert!(
+        (zone["margin"].as_f64().unwrap() - 3.0).abs() < 0.5,
+        "{zone}"
+    );
+    assert!(zone.get("max_fit").is_none(), "{zone}");
+    assert!(zone.get("recommended_fit").is_none(), "{zone}");
+    let (_, stdout, _) = inspect(&["inspect", "--as", "adaptive-foreground"], &png);
+    assert!(stdout.contains("Safe zone: content reaches"), "{stdout}");
+    assert!(!stdout.contains("Fit: --fit"), "{stdout}");
 
     let (code, stdout, _) = inspect(&["inspect", "--as", "adaptive-foreground"], &outside);
     assert_eq!(code, Some(0), "{stdout}");

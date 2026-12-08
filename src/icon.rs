@@ -247,7 +247,8 @@ impl Asset {
             severity: Severity::Info,
             message: format!(
                 "the content's center is {offset} the layer's center, because the artwork is \
-                 off-center in its viewBox and --fit centers the viewBox"
+                 off-center in its viewBox and --fit centers the viewBox; --fit-to content \
+                 centers the content"
             ),
             location: None,
             suggestion: Some(

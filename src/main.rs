@@ -750,6 +750,7 @@ fn print_diagnostics(input: &Path, diagnostics: &[Diagnostic], notes: &[&str]) {
             DiagnosticCode::PaintFlattened.as_str(),
             DiagnosticCode::BackgroundCropped.as_str(),
             DiagnosticCode::OutsideSafeZone.as_str(),
+            DiagnosticCode::OffCenterContent.as_str(),
         ]
         .contains(&diagnostic.code.as_str())
             || notes.contains(&diagnostic.code.as_str());

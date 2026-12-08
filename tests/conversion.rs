@@ -3551,16 +3551,33 @@ fn cli_adaptive_fit_to_content_keeps_foreground_and_monochrome_aligned() {
                 .unwrap(),
         )
     };
-    let (foreground, monochrome) = (layer("foreground"), layer("monochrome"));
+    let (foreground_paths, monochrome_paths) = (layer("foreground"), layer("monochrome"));
     let bar = [21.0, 49.875, 37.5, 49.875, 37.5, 58.125, 21.0, 58.125];
-    assert_all_close(&foreground[0], &bar);
-    assert_eq!(monochrome[0], foreground[0]);
+    assert_all_close(&foreground_paths[0], &bar);
+    assert_eq!(monochrome_paths[0], foreground_paths[0]);
     assert_all_close(
-        &monochrome[1],
+        &monochrome_paths[1],
         &[70.5, 49.875, 87.0, 49.875, 87.0, 58.125, 70.5, 58.125],
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!stderr.contains("VDT028"), "{stderr}");
+
+    // Under the default viewBox fit the generator points at the option.
+    let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(["adaptive", "--foreground"])
+        .arg(&foreground)
+        .args(["--background-color", "#3DDC84", "--fit", "66", "-o"])
+        .arg(temp.path().join("viewbox"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let note = stderr
+        .lines()
+        .find(|line| line.contains("VDT028"))
+        .unwrap_or_else(|| panic!("no off-center note printed:\n{stderr}"));
+    assert!(note.starts_with("note:"), "{note}");
+    assert!(note.contains("--fit-to content"), "{note}");
 }
 
 #[test]

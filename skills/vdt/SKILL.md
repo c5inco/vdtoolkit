@@ -29,13 +29,14 @@ If the installed `vdt` has no `guide` command, it predates it: use
 
 ## If vdt is not installed
 
-Stop and ask the user whether to install it. Do not fall back to writing
-`<vector>` XML or `ImageVector` code yourself. If they cannot or will not
-install it, say what you would have generated and leave it to them.
+First run `"$HOME/.local/bin/vdt" --version`. If that works, vdt is only
+missing from `PATH`: skip to adding the directory to `PATH` below.
 
-If `~/.local/bin/vdt` already exists, it is only missing from `PATH`: run it
-and skip to adding the directory to `PATH` below, rather than reinstalling.
-Otherwise, with their agreement, install a release binary there. Assets
+Otherwise stop and ask the user whether to install it. Do not fall back to
+writing `<vector>` XML or `ImageVector` code yourself. If they cannot or will
+not install it, say what you would have generated and leave it to them.
+
+With their agreement, install a release binary into `~/.local/bin`. Assets
 are named `vdtoolkit-<tag>-<target>.tar.gz`, each with a `.sha256` beside it;
 targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
 `x86_64-unknown-linux-gnu` (glibc only), and `x86_64-pc-windows-msvc`. On a
@@ -55,8 +56,9 @@ base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
   mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt)
 ```
 
-On Windows the archive holds `vdt.exe`: verify it against the `.sha256` with
-`Get-FileHash -Algorithm SHA256`, put `vdt.exe` in a directory of the user's
+On Windows, hash the `.tar.gz` archive with `Get-FileHash -Algorithm SHA256`
+and compare it to the digest in the `.sha256` file. Extract only if they
+match. The archive holds `vdt.exe`: put it in a directory of the user's
 choosing, and ask them to add that directory to `PATH`.
 
 If `~/.local/bin` is not on `PATH`, prepend it for this session with
@@ -74,17 +76,19 @@ use `jq '.[0].diagnostics'` or `jq '.[] | ...'`, not `jq '.diagnostics'`.
 
 To check that a foreground or notification icon is centred, read
 `metrics.content_bounds` in the `vdt inspect --as ...` report. (A background
-fitted with `cover` overflows the layer, so its bounds run off the canvas and
-say nothing about centring.) For an SVG that converts, the bounds are in dp on the
-icon's canvas, so compare its left and right margins and its top and bottom
-margins. An SVG that cannot convert is not fitted, so its bounds are in its
-own viewport units. The bounds are a first check: they ignore clip paths and
-are clamped to the source viewport before fitting, so preview clipped artwork,
-and artwork that crosses the SVG's viewBox, before calling it centred. For an adaptive
-foreground, `VDT019` also says how far the painted content reaches from the
-centre. For an SVG its suggestion names a `--fit` that should keep it inside
-the safe zone; inspect again with that fit before generating. A PNG or WebP layer is never scaled, so its artwork has to be
-redrawn smaller on the same canvas.
+fitted with `cover` can overflow the layer, and its bounds do not account for
+that crop.) For an SVG that converts, the bounds are in dp on the icon's
+canvas, so compare its left and right margins and its top and bottom margins.
+An SVG that cannot convert is not fitted, so its bounds are in its own
+viewport units. The bounds are a first check: they ignore clip paths and are
+clamped to the source viewport before fitting, so preview clipped artwork,
+and artwork that crosses the SVG's viewBox, before calling it centred.
+
+For an adaptive foreground, `VDT019` also says how far the painted content
+reaches from the centre. For an SVG its suggestion names a `--fit` that should
+keep it inside the safe zone; inspect again with that fit before generating.
+A PNG or WebP layer is never scaled, so its artwork has to be redrawn smaller
+on the same canvas.
 
 ## Rules
 

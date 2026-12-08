@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
 ### Added
 
 - `vdt preview` renders an adaptive launcher icon to one PNG contact sheet the
@@ -78,6 +80,19 @@ follow [Semantic Versioning](https://semver.org/).
   to the viewBox before fitting. A background that `--background-fit cover`
   scales past the layer now reports bounds within 0..108 rather than past it.
 
+- The `VDT011` normalization note names what vdt rewrites, such as `<rect>`,
+  `transform`, `opacity`, or missing `width` and `height`, instead of saying
+  only that normalization is required. Text output from `inspect` and `check`
+  shows it only when it is why `--strict` rejects a file; JSON
+  output always includes it. With `--strict`, `inspect` and `check` print
+  `✗ Rejected by --strict: needs normalization` or
+  `✗ Rejected by --strict: converts only approximately` instead of a `✓`
+  verdict, matching their exit code, and a directory summary counts the files
+  `--strict` rejects. The error listing for a file that cannot be converted
+  no longer includes `VDT011`. The converting commands' `--strict` error lists what would
+  be rewritten, and says when a file is rejected for being approximate rather
+  than for needing normalization.
+
 ### Fixed
 
 - A stroke whose width prints as zero, such as `stroke-width="0.0004"` after
@@ -145,21 +160,6 @@ follow [Semantic Versioning](https://semver.org/).
   listed.
 - `compose --draw --strict` accepts opacity, which the draw target keeps as a
   layer instead of rewriting it.
-
-### Changed
-
-- The `VDT011` normalization note names what vdt rewrites, such as `<rect>`,
-  `transform`, `opacity`, or missing `width` and `height`, instead of saying
-  only that normalization is required. Text output from `inspect` and `check`
-  shows it only when it is why `--strict` rejects a file; JSON
-  output always includes it. With `--strict`, `inspect` and `check` print
-  `✗ Rejected by --strict: needs normalization` or
-  `✗ Rejected by --strict: converts only approximately` instead of a `✓`
-  verdict, matching their exit code, and a directory summary counts the files
-  `--strict` rejects. The error listing for a file that cannot be converted
-  no longer includes `VDT011`. The converting commands' `--strict` error lists what would
-  be rewritten, and says when a file is rejected for being approximate rather
-  than for needing normalization.
 
 ## [0.6.0] - 2026-11-11
 
@@ -706,7 +706,8 @@ follow [Semantic Versioning](https://semver.org/).
 - Paired Material corpus conformance, Studio Icons stress coverage, release
   packaging, and optional Android pixel-renderer verification.
 
-[Unreleased]: https://github.com/c5inco/vdtoolkit/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/c5inco/vdtoolkit/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/c5inco/vdtoolkit/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/c5inco/vdtoolkit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/c5inco/vdtoolkit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/c5inco/vdtoolkit/compare/v0.3.0...v0.4.0

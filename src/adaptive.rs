@@ -264,7 +264,8 @@ impl Fit {
 
 /// Move the drawable onto a square canvas, scaling its content uniformly so
 /// the source viewport fits inside, or covers, a centered square of `fit`
-/// units.
+/// units. Under [`FitTo::Region`] the region is scaled into the square
+/// instead, and the viewport may then overflow the canvas, which crops it.
 ///
 /// Uniform scaling and translation are applied to geometry, stroke widths, and
 /// gradient coordinates, so rendering is unchanged apart from placement. Under

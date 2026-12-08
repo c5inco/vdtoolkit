@@ -3416,6 +3416,7 @@ fn fit_to_content_centers_off_center_artwork_on_the_layer() {
         .to_icon(vdtoolkit::IconKind::AdaptiveForeground, fit)
         .unwrap();
     let clip = &path_numbers(&asset.to_xml())[0];
+    assert_eq!(clip.len(), 8, "{clip:?}");
     for (actual, expected) in clip
         .iter()
         .zip([21.0, 21.0, 87.0, 21.0, 87.0, 87.0, 21.0, 87.0])
@@ -3582,6 +3583,9 @@ fn cli_adaptive_fit_to_content_keeps_foreground_and_monochrome_aligned() {
         &monochrome_paths[1],
         &[70.5, 49.875, 87.0, 49.875, 87.0, 58.125, 70.5, 58.125],
     );
+    // The shared placement centres the content, so there is no offset to note.
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("VDT028"), "{stderr}");
 
     // Under the default viewBox fit the generator points at the option.
     let output = Command::new(env!("CARGO_BIN_EXE_vdt"))

@@ -221,7 +221,8 @@ impl Asset {
     /// With [`FitTo::Content`] the painted content, not the viewport, is
     /// scaled into the square and centered, which corrects artwork drawn
     /// off-center in its viewBox. The viewBox clip still applies, so the
-    /// layer shows what the SVG shows.
+    /// layer shows what the SVG shows. This applies to whatever layer it is
+    /// given; [`Asset::to_icon`] is what keeps a background on its viewBox.
     pub fn fit_adaptive_layer(&mut self, fit: Fit) -> Result<()> {
         if !(fit.size > 0.0 && fit.size <= adaptive::ADAPTIVE_ICON_SIZE) {
             return Err(Error::InvalidInput(format!(

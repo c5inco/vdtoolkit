@@ -25,6 +25,12 @@ follow [Semantic Versioning](https://semver.org/).
   layer's centre under the viewBox fit, naming the offset and suggesting
   `--fit-to content`.
 
+### Changed
+
+- `content_bounds` of a fitted icon are clamped to its canvas, as they are
+  to the viewBox before fitting. A background that `--background-fit cover`
+  scales past the layer now reports bounds within 0..108 rather than past it.
+
 ### Fixed
 
 - A fitted adaptive layer or notification icon no longer shows paint that

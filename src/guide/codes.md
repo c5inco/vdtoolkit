@@ -99,7 +99,8 @@ and the message lists the ones this file uses: elements and attributes such
 as `<rect>`, `<circle>`, `<use>`, `<style>`, `<mask>`, a nested `<svg>`,
 `transform`, and `opacity`, wherever they appear, unused `<defs>` included;
 a size taken from the viewBox when the root `<svg>` has no `width` and
-`height`; and a transformed or elliptical radial gradient on a painted path.
+`height`; and a transformed linear or radial gradient, or an elliptical
+radial gradient, on a painted path.
 On its own it makes `compatibility` `exact_with_normalization`, which
 converts; the file can still carry errors that block conversion, and
 `compatibility` says whether it does.
@@ -110,9 +111,11 @@ always includes it. Do not pass `--strict` unless asked. To pass `--strict`,
 flatten the listed elements and attributes into plain paths with inline
 paint in the design tool, for example with its flatten or outline export
 options. For a size taken from the viewBox, set `width` and `height` on the
-root `<svg>` instead. A gradient that is transformed or elliptical cannot be
-made plain without changing how it looks, so ask the user, or convert
-without `--strict`.
+root `<svg>` instead. For a transformed gradient, apply the transform to its
+own coordinates, the endpoints of a linear gradient or the center and radius
+of a radial one, in `userSpaceOnUse` units, and remove `gradientTransform`.
+An elliptical radial gradient cannot be made circular without changing how
+it looks, so ask the user, or convert without `--strict`.
 
 ## VDT012: unsupported stroke transform
 

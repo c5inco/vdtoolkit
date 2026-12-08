@@ -220,8 +220,9 @@ fn stroke(path: &VectorPath) -> sk::Stroke {
     }
 }
 
-/// One box in viewport units for each fill and stroke `drawable` paints,
-/// holding everything it can paint. Measured from the geometry, not
+/// Whether any box in viewport units that holds a fill or stroke `drawable`
+/// paints, one box per subpath, satisfies `found`, measuring no further than
+/// the first that does. Measured from the geometry, not
 /// rendered, so no raster size can miss a thin shape.
 ///
 /// Fills and stroke outlines, caps and joins included, are measured exactly.
@@ -229,23 +230,21 @@ fn stroke(path: &VectorPath) -> sk::Stroke {
 /// mask's region narrows its group the same way; neither is narrowed
 /// further, so a box can be larger than its paint, never smaller. A shape
 /// clipped away entirely has no box.
-pub(crate) fn painted_boxes(drawable: &VectorDrawable) -> Vec<Bounds> {
-    let mut painted = Vec::new();
+pub(crate) fn paints_any(drawable: &VectorDrawable, mut found: impl FnMut(Bounds) -> bool) -> bool {
     measure_nodes(
         &drawable.children,
         sk::Transform::identity(),
         None,
-        &mut painted,
-    );
-    painted
+        &mut found,
+    )
 }
 
 fn measure_nodes(
     nodes: &[VectorNode],
     transform: sk::Transform,
     inherited: Option<Bounds>,
-    painted: &mut Vec<Bounds>,
-) {
+    found: &mut impl FnMut(Bounds) -> bool,
+) -> bool {
     let mut clip = inherited;
     for node in nodes {
         match node {
@@ -283,7 +282,9 @@ fn measure_nodes(
                     (Some(clip), Some(region)) => Some(intersection(clip, region)),
                     (clip, region) => clip.or(region),
                 };
-                measure_nodes(&group.children, transform, clip, painted);
+                if measure_nodes(&group.children, transform, clip, found) {
+                    return true;
+                }
             }
             VectorNode::Path(path) => {
                 // Paint that lowering counts as painting nothing is left
@@ -330,14 +331,15 @@ fn measure_nodes(
                         if let Some(clip) = clip {
                             shape = intersection(shape, clip);
                         }
-                        if shape.right >= shape.left && shape.bottom >= shape.top {
-                            painted.push(shape);
+                        if shape.right >= shape.left && shape.bottom >= shape.top && found(shape) {
+                            return true;
                         }
                     }
                 }
             }
         }
     }
+    false
 }
 
 /// Path data split before each move, one subpath each.

@@ -2469,14 +2469,20 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
     assert_eq!(shown.analysis.metrics.clip_paths, 2);
     let source =
         format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}">{cut}</svg>"#);
+    let unfitted = vdtoolkit::convert(source.as_bytes()).unwrap();
     assert_eq!(
         shown.analysis.metrics.path_commands,
-        vdtoolkit::convert(source.as_bytes())
-            .unwrap()
-            .analysis
-            .metrics
-            .path_commands
-            + 5
+        unfitted.analysis.metrics.path_commands + 5
+    );
+    // The viewBox clip goes beside the artwork's own clip, with no group
+    // around the artwork, so the groups counted are the groups written.
+    assert_eq!(
+        shown.analysis.metrics.groups,
+        unfitted.analysis.metrics.groups
+    );
+    assert_eq!(
+        shown.to_xml().matches("<group").count(),
+        unfitted.to_xml().matches("<group").count()
     );
     assert_eq!(shown.analysis.minimum_api, Some(24));
     assert!(

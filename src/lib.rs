@@ -398,27 +398,14 @@ impl Asset {
     /// earlier devices.
     pub fn legacy_launcher_icon(background: &Asset, foreground: &Asset) -> Asset {
         let (scale, offset) = adaptive::legacy_mapping();
-        let mut asset = Self::synthesized(
-            adaptive::legacy_icon(&background.drawable, &foreground.drawable),
-            &[background, foreground],
-        );
-        // A foreground's fit clip folded into the keyline is one clip fewer:
-        // the fit's 5 commands and the keyline's 6 become the folded clip's,
-        // and the background's 5-command rectangle becomes a 6-command circle.
-        if let [
-            vector::VectorNode::Path(_),
-            vector::VectorNode::ClipPath(folded),
-            ..,
-        ] = &asset.drawable.children[..]
-        {
+        let (drawable, folded) = adaptive::legacy_icon(&background.drawable, &foreground.drawable);
+        let mut asset = Self::synthesized(drawable, &[background, foreground]);
+        // A foreground's fit clip folded into the keyline is one clip fewer,
+        // with commands of its own.
+        if let Some(change) = folded {
             let metrics = &mut asset.analysis.metrics;
             metrics.clip_paths -= 1;
-            metrics.path_commands = metrics.path_commands + 1 - 11
-                + folded
-                    .shapes
-                    .iter()
-                    .map(|shape| shape.data.0.len())
-                    .sum::<usize>();
+            metrics.path_commands = metrics.path_commands.saturating_add_signed(change);
         }
         if let Some(bounds) = &mut asset.analysis.metrics.content_bounds {
             let map = |value: f32| (value * scale + offset).clamp(0.0, adaptive::LEGACY_ICON_SIZE);

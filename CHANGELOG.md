@@ -25,7 +25,9 @@ follow [Semantic Versioning](https://semver.org/).
   24 when the artwork has a clip of its own. In a `--legacy` icon over a solid
   background, the clip folds into the keyline circle, so the icon keeps the
   single clip API 21 draws. Over any other background, a clipped foreground
-  makes the legacy icon need API 24, which writes lossless WebP fallbacks.
+  makes the legacy icon need API 24, which writes lossless WebP fallbacks. A
+  background fitted inside the layer no longer fills it with paint from past
+  its viewport, so `VDT020` can now report the gaps that leaves.
   `content_bounds` keep their meaning: painted bounds limited to the viewport,
   which is now also what the fitted drawable paints.
 

@@ -216,9 +216,10 @@ impl Fit {
 ///
 /// Uniform scaling and translation are applied to geometry, stroke widths, and
 /// gradient coordinates, so rendering is unchanged apart from placement. Under
-/// [`FitMode::Cover`] the canvas also crops whatever overflows it, and paint
-/// past the source viewport stays clipped at it, as it was before the fit.
-/// Returns whether that took a clip path of its own.
+/// [`FitMode::Cover`] the canvas also crops whatever overflows it.
+///
+/// Under either mode, paint past the source viewport stays clipped at it, as
+/// it was before the fit. Returns whether that took a clip path of its own.
 pub(crate) fn fit_square(drawable: &mut VectorDrawable, canvas: f32, fit: Fit) -> bool {
     let (scale, dx, dy) = fit.placement(drawable.viewport_width, drawable.viewport_height, canvas);
     let viewport = Bounds {
@@ -276,22 +277,20 @@ fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
     {
         return false;
     }
-    crate::render::painted_boxes(drawable)
-        .into_iter()
-        .any(|painted| {
-            let shown = Bounds {
-                left: painted.left.max(0.0),
-                top: painted.top.max(0.0),
-                right: painted.right.min(width),
-                bottom: painted.bottom.min(height),
-            };
-            shown.right >= shown.left
-                && shown.bottom >= shown.top
-                && (shown.left < viewport.left - slack
-                    || shown.top < viewport.top - slack
-                    || shown.right > viewport.right + slack
-                    || shown.bottom > viewport.bottom + slack)
-        })
+    crate::render::paints_any(drawable, |painted| {
+        let shown = Bounds {
+            left: painted.left.max(0.0),
+            top: painted.top.max(0.0),
+            right: painted.right.min(width),
+            bottom: painted.bottom.min(height),
+        };
+        shown.right >= shown.left
+            && shown.bottom >= shown.top
+            && (shown.left < viewport.left - slack
+                || shown.top < viewport.top - slack
+                || shown.right > viewport.right + slack
+                || shown.bottom > viewport.bottom + slack)
+    })
 }
 
 fn transform_nodes(nodes: &mut [VectorNode], scale: f32, dx: f32, dy: f32) {
@@ -449,10 +448,13 @@ pub(crate) fn legacy_mapping() -> (f32, f32) {
 /// background, keeps that single clip too: the background is drawn as the
 /// keyline circle itself, and one clip of the circle cut to the rectangle
 /// scopes the foreground.
+///
+/// Also returns how many path commands the fold changed the drawable by, or
+/// `None` when it did not fold.
 pub(crate) fn legacy_icon(
     background: &VectorDrawable,
     foreground: &VectorDrawable,
-) -> VectorDrawable {
+) -> (VectorDrawable, Option<isize>) {
     let (scale, offset) = legacy_mapping();
     let center = LEGACY_ICON_SIZE / 2.0;
     let radius = LEGACY_ICON_KEYLINE / 2.0;
@@ -479,19 +481,25 @@ pub(crate) fn legacy_icon(
         && (rect.top..=rect.bottom).contains(&center)
         && !contains_clip(rest)
     {
+        let folded = circle_in_rect(center, center, radius, rect);
+        // The plate becomes the keyline, and the keyline and the fit's clip
+        // become the folded clip.
+        let change = (keyline.0.len() as isize - plate.path_data.0.len() as isize)
+            + (folded.0.len() as isize - keyline.0.len() as isize - shape.data.0.len() as isize);
         plate.path_data = keyline;
         let mut children = back.clone();
-        children.push(VectorNode::ClipPath(VectorClip::intersect(circle_in_rect(
-            center, center, radius, rect,
-        ))));
+        children.push(VectorNode::ClipPath(VectorClip::intersect(folded)));
         children.extend_from_slice(rest);
-        return VectorDrawable {
-            width_dp: LEGACY_ICON_SIZE,
-            height_dp: LEGACY_ICON_SIZE,
-            viewport_width: LEGACY_ICON_SIZE,
-            viewport_height: LEGACY_ICON_SIZE,
-            children,
-        };
+        return (
+            VectorDrawable {
+                width_dp: LEGACY_ICON_SIZE,
+                height_dp: LEGACY_ICON_SIZE,
+                viewport_width: LEGACY_ICON_SIZE,
+                viewport_height: LEGACY_ICON_SIZE,
+                children,
+            },
+            Some(change),
+        );
     }
     let mut children = vec![VectorNode::ClipPath(VectorClip::intersect(keyline))];
     for nodes in [back, front] {
@@ -501,13 +509,16 @@ pub(crate) fn legacy_icon(
             children.extend(nodes);
         }
     }
-    VectorDrawable {
-        width_dp: LEGACY_ICON_SIZE,
-        height_dp: LEGACY_ICON_SIZE,
-        viewport_width: LEGACY_ICON_SIZE,
-        viewport_height: LEGACY_ICON_SIZE,
-        children,
-    }
+    (
+        VectorDrawable {
+            width_dp: LEGACY_ICON_SIZE,
+            height_dp: LEGACY_ICON_SIZE,
+            viewport_width: LEGACY_ICON_SIZE,
+            viewport_height: LEGACY_ICON_SIZE,
+            children,
+        },
+        None,
+    )
 }
 
 /// The bounds of path data that is one closed axis-aligned rectangle.
@@ -583,6 +594,10 @@ fn circle_in_rect(cx: f32, cy: f32, r: f32, rect: Bounds) -> PathData {
     }
     corners.sort_by(f32::total_cmp);
     corners.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+    // The same point can be found on both sides of the turn at ±π.
+    if corners.len() > 1 && corners[0] + TAU - corners[corners.len() - 1] < 1e-5 {
+        corners.pop();
+    }
     if corners.len() < 2 {
         return circle(cx, cy, r);
     }
@@ -666,6 +681,7 @@ mod tests {
             (24.0, 24.0, 66.0),
             (48.0, 24.0, 66.0),
             (24.0, 24.0, 90.0),
+            (48.0, 24.0, 90.0),
         ] {
             // A red plate past every edge of the viewBox, so the fit clips it.
             let VectorNode::Path(mut plate) = solid_layer(Color(255, 0, 0), 1.0).children.remove(0)
@@ -691,7 +707,7 @@ mod tests {
                 ADAPTIVE_ICON_SIZE,
                 Fit::contain(fit)
             ));
-            let folded = legacy_icon(&background, &foreground);
+            let (folded, change) = legacy_icon(&background, &foreground);
             assert!(!matches!(folded.children[0], VectorNode::ClipPath(_)));
             assert_eq!(folded.minimum_api(), 21);
 
@@ -710,25 +726,39 @@ mod tests {
                 children,
                 ..folded.clone()
             };
+            // The command change it reports is the one it made.
+            assert_eq!(
+                crate::kotlin::commands(&unfolded.children) as isize + change.unwrap(),
+                crate::kotlin::commands(&folded.children) as isize
+            );
 
             let size = 480;
             let a = crate::render::render(&folded, size, size).unwrap();
             let b = crate::render::render(&unfolded, size, size).unwrap();
-            // Only antialiased edges may differ, and only by part of a pixel.
-            let worst = a
+            // Only antialiased edges may differ, and only by part of a pixel:
+            // a side half a pixel out of place differs by half along a whole
+            // edge, hundreds of pixels at this size.
+            let differences: Vec<u8> = a
                 .pixels()
                 .iter()
                 .zip(b.pixels())
-                .flat_map(|(a, b)| {
+                .map(|(a, b)| {
                     [
                         a.red().abs_diff(b.red()),
                         a.blue().abs_diff(b.blue()),
                         a.alpha().abs_diff(b.alpha()),
                     ]
+                    .into_iter()
+                    .max()
+                    .unwrap()
                 })
-                .max()
-                .unwrap();
-            assert!(worst <= 64, "{width}×{height} at {fit}: {worst}");
+                .collect();
+            let worst = differences.iter().max().unwrap();
+            let visible = differences.iter().filter(|&&d| d > 16).count();
+            assert!(
+                *worst <= 64 && visible <= 100,
+                "{width}×{height} at {fit}: worst {worst}, {visible} visible"
+            );
         }
     }
 

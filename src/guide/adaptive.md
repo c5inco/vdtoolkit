@@ -134,8 +134,35 @@ template leaves bitmaps such as `mipmap-hdpi/ic_launcher.webp`.
   and point the manifest at it, which leaves them in place.
 - Without `--legacy`, vdt leaves them, and devices below API 26 keep showing
   them. Tell the user, and ask before deleting them.
-- vdt overwrites its own files from an earlier run in place, and names any it
-  no longer uses in a `note:` without deleting them.
+- vdt overwrites its own files from an earlier run in place, and names any
+  layer file it no longer uses in a `note:` without deleting it, such as the
+  template's `drawable/ic_launcher_foreground.xml` once the new layer is in
+  `drawable-anydpi/`. `--replace` deletes them.
+
+## Removing old layers: `--replace`
+
+Pass `--replace` to delete the files named in those notes instead. The check
+is conservative and text-based, and it reads only the XML files in `res/` and
+the `AndroidManifest.xml` beside `res/`. vdt deletes a file only when none of
+them, other than the files this run writes, contains a reference to it:
+`@drawable/<name>`, `@mipmap/<name>`, or `@color/<name>` (also with a package,
+as `@com.example:color/<name>`), or `R.drawable.<name>`. It decides everything
+before it writes, then prints `removed unused resource <file>: <reason>` for
+each file it deletes and `note: kept <file>, which the icon no longer uses,
+because <reason>` for each it leaves. A file also stays when:
+
+- another version of the resource stays, such as one in `values-night/`, and
+  vdt writes no version of it: removing one version can leave devices that
+  match no other without it
+- it is a values file that holds anything besides the one color
+- it is or lies in a symbolic link, there is no `AndroidManifest.xml` beside
+  `res/`, or vdt cannot read a file it needs to search
+- another leftover refers to it
+
+vdt does not read Kotlin or Java code, build scripts, or other source sets
+such as `src/debug/`. A deleted layer that one of those names fails the next
+build: search for the names first, or build afterwards and restore the file
+from version control. Without `--replace`, vdt deletes none of these files.
 
 ## Wire it up
 

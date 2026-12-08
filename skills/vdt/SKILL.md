@@ -145,8 +145,9 @@ inspect again.
 - Never make an error go away by deleting content silently, and never
   hand-edit the XML vdt writes.
 - Ask before deleting existing resources yourself. `adaptive --legacy`
-  replaces existing launcher icons of the same name on its own:
-  `vdt guide adaptive` says when that is safe.
+  replaces existing launcher icons of the same name on its own, and
+  `adaptive --replace` deletes old layer files nothing in `res/` or the
+  manifest refers to: `vdt guide adaptive` says when that is safe.
 - Do not pass `--strict` or `--allow-approximate` unless the user agrees to
   what they change.
 - When you are done, tell the user what you wrote, any warning you could not

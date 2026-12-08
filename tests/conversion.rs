@@ -3308,6 +3308,146 @@ fn cli_adaptive_notes_qualified_drawable_layer_leftovers() {
     assert!(!stderr.contains(bystander), "{stderr}");
 }
 
+/// Writes Android Studio's template layers and launcher icon into a fresh
+/// `res/`, plus `extra` files, then runs `vdt adaptive` with SVG layers.
+fn adaptive_over_template(
+    extra: &[(&str, &str)],
+    flags: &[&str],
+) -> (tempfile::TempDir, std::path::PathBuf, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let foreground = temp.path().join("foreground.svg");
+    let background = temp.path().join("background.svg");
+    fs::write(
+        &foreground,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M8 8H16V16H8Z"/></svg>"##,
+    )
+    .unwrap();
+    fs::write(
+        &background,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108"><rect width="108" height="108" fill="#3DDC84"/></svg>"##,
+    )
+    .unwrap();
+    let res = temp.path().join("main/res");
+    let template = [
+        ("drawable/ic_launcher_foreground.xml", "<vector/>"),
+        ("drawable/ic_launcher_background.xml", "<vector/>"),
+        (
+            "mipmap-anydpi-v26/ic_launcher.xml",
+            r#"<adaptive-icon><background android:drawable="@drawable/ic_launcher_background"/><foreground android:drawable="@drawable/ic_launcher_foreground"/></adaptive-icon>"#,
+        ),
+        (
+            "../AndroidManifest.xml",
+            r#"<manifest><application android:icon="@mipmap/ic_launcher"/></manifest>"#,
+        ),
+    ];
+    for (relative, contents) in template.iter().chain(extra) {
+        let path = res.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(["adaptive", "--foreground"])
+        .arg(&foreground)
+        .args(["--background"])
+        .arg(&background)
+        .args(flags)
+        .args(["-o"])
+        .arg(&res)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    (temp, res, String::from_utf8(output.stderr).unwrap())
+}
+
+#[test]
+fn cli_adaptive_replace_removes_the_template_layers() {
+    let (_temp, res, stderr) = adaptive_over_template(&[], &["--replace"]);
+    for name in ["ic_launcher_foreground", "ic_launcher_background"] {
+        assert!(
+            !res.join(format!("drawable/{name}.xml")).exists(),
+            "{stderr}"
+        );
+        assert!(res.join(format!("drawable-anydpi/{name}.xml")).is_file());
+        assert!(
+            stderr.contains(&format!(
+                "drawable/{name}.xml: nothing in the res directory or its manifest refers to \
+                 @drawable/{name}"
+            )),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn cli_adaptive_without_replace_deletes_nothing() {
+    let (_temp, res, stderr) = adaptive_over_template(&[], &[]);
+    for name in ["ic_launcher_foreground", "ic_launcher_background"] {
+        assert!(res.join(format!("drawable/{name}.xml")).is_file());
+    }
+    assert!(stderr.contains("or rerun with --replace"), "{stderr}");
+    assert!(!stderr.contains("removed"), "{stderr}");
+}
+
+#[test]
+fn cli_adaptive_replace_keeps_layers_something_else_refers_to() {
+    let (_temp, res, stderr) = adaptive_over_template(
+        &[
+            (
+                "layout/splash.xml",
+                r#"<ImageView android:src="@drawable/ic_launcher_foreground"/>"#,
+            ),
+            (
+                "../AndroidManifest.xml",
+                r#"<manifest><application android:logo="@drawable/ic_launcher_background"/></manifest>"#,
+            ),
+        ],
+        &["--replace"],
+    );
+    for (name, referrer) in [
+        ("ic_launcher_foreground", "layout/splash.xml"),
+        ("ic_launcher_background", "AndroidManifest.xml"),
+    ] {
+        assert!(
+            res.join(format!("drawable/{name}.xml")).is_file(),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!(
+                "note: kept {}, which the icon no longer uses, because ",
+                res.join(format!("drawable/{name}.xml")).display()
+            )) && stderr.contains(&format!("{referrer} refers to @drawable/{name}")),
+            "{name}\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn cli_adaptive_replace_keeps_a_default_color_that_has_a_night_version() {
+    let color = |value| {
+        format!(r#"<resources><color name="ic_launcher_background">{value}</color></resources>"#)
+    };
+    let (day, night) = (color("#FFFFFF"), color("#000000"));
+    let (_temp, res, stderr) = adaptive_over_template(
+        &[
+            ("values/ic_launcher_background.xml", &day),
+            ("values-night/ic_launcher_background.xml", &night),
+        ],
+        &["--replace"],
+    );
+    assert!(
+        res.join("values/ic_launcher_background.xml").is_file(),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "values-night/ic_launcher_background.xml also defines \
+             @color/ic_launcher_background, and removing one version can leave some devices \
+             without it"
+        ),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn cli_legacy_replaces_the_icon_android_studio_left_behind() {
     let temp = tempfile::tempdir().unwrap();

@@ -225,6 +225,12 @@ struct AdaptiveArgs {
     /// WebPs in `mipmap-mdpi/` through `mipmap-xxxhdpi/`.
     #[arg(long)]
     legacy: bool,
+    /// Delete old layer files the icon no longer uses, such as Android
+    /// Studio's `drawable/ic_launcher_foreground.xml`, when a text search of
+    /// the XML in `res/` and the manifest beside it finds no reference to
+    /// them. Reports each file removed or kept, and why.
+    #[arg(long)]
+    replace: bool,
     /// Shorten numbers in every layer drawable and the legacy vector where it
     /// cannot change rendering, as `optimize` does. It runs after the fit,
     /// which is what introduces long decimals, so placement is unchanged.
@@ -1163,6 +1169,16 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
             );
         }
     }
+    let unused: Vec<PathBuf> = unused.into_iter().filter(|path| path.is_file()).collect();
+    // Planned before anything is written, so the search reads the old files.
+    let plan = args.replace.then(|| {
+        let written: Vec<&PathBuf> = files
+            .iter()
+            .map(|(path, _)| path)
+            .chain(images.iter().map(|(path, _)| path))
+            .collect();
+        plan_replace(&args.output, &unused, &written, &stale)
+    });
 
     for (path, contents) in &files {
         write_file(path, contents)?;
@@ -1179,14 +1195,211 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
         })?;
         eprintln!("removed stale resource {}", path.display());
     }
-    for path in unused.iter().filter(|path| path.is_file()) {
-        eprintln!(
-            "note: the icon no longer uses {}; remove it if nothing else in the project refers \
-             to it",
-            path.display()
-        );
+    let Some(mut plan) = plan else {
+        for path in &unused {
+            eprintln!(
+                "note: the icon no longer uses {}; remove it if nothing else in the project \
+                 refers to it, or rerun with --replace",
+                path.display()
+            );
+        }
+        return Ok(Outcome::Passed);
+    };
+    plan.sort_by_key(|(_, delete, _)| *delete);
+    for (path, delete, reason) in &plan {
+        if *delete {
+            std::fs::remove_file(path).map_err(|source| Error::Write {
+                path: path.clone(),
+                source,
+            })?;
+            eprintln!("removed unused resource {}: {reason}", path.display());
+        } else {
+            eprintln!(
+                "note: kept {}, which the icon no longer uses, because {reason}",
+                path.display()
+            );
+        }
     }
     Ok(Outcome::Passed)
+}
+
+/// Decide which unused files `--replace` deletes, each with the reason it
+/// goes or stays. A plain text search that keeps anything it is unsure of.
+fn plan_replace(
+    res: &Path,
+    unused: &[PathBuf],
+    written: &[&PathBuf],
+    stale: &[PathBuf],
+) -> Vec<(PathBuf, bool, String)> {
+    let skipped = |path: &Path| {
+        written.iter().any(|known| *known == path) || stale.iter().any(|known| known == path)
+    };
+    let read =
+        |path: &Path| std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    // Beside `res` as given, so a linked `res/` still finds its own manifest.
+    let named = match res.file_name() {
+        Some(_) => res.to_owned(),
+        None => std::fs::canonicalize(res).unwrap_or_default(),
+    };
+    let manifest = named
+        .parent()
+        .map(|module| module.join("AndroidManifest.xml"));
+    let manifest = manifest.filter(|path| path.is_file());
+    let no_manifest = manifest.is_none();
+    let mut sources = Vec::new();
+    let mut unreadable = None;
+    for entry in WalkDir::new(res).follow_links(true) {
+        match entry.map(walkdir::DirEntry::into_path) {
+            Err(error) => unreadable = Some(error.path().unwrap_or(res).to_owned()),
+            Ok(path) if path.extension().is_some_and(|ext| ext == "xml") => {
+                if path.is_file() && !skipped(&path) {
+                    sources.push(path);
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    let sources: Vec<(PathBuf, String)> = sources
+        .into_iter()
+        .chain(manifest)
+        .filter_map(|path| match read(&path) {
+            Ok(text) => Some((path, text)),
+            Err(_) => {
+                unreadable = Some(path);
+                None
+            }
+        })
+        .collect();
+
+    let mut plan: Vec<(PathBuf, bool, String)> = unused
+        .iter()
+        .map(|path| {
+            let reference = resource_reference(path);
+            let name = android_resource_name(path).unwrap_or_default();
+            let linked =
+                |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
+            let keep = if linked(path) || path.parent().is_some_and(linked) {
+                Some("it is or lies in a symbolic link".to_owned())
+            } else if let Some(file) = &unreadable {
+                Some(format!("vdt could not read {} to check it", file.display()))
+            } else if no_manifest {
+                Some(format!(
+                    "vdt found no AndroidManifest.xml beside {}",
+                    res.display()
+                ))
+            } else if reference.starts_with("@color/")
+                && read(path).map_or(true, |text| {
+                    text.matches("name").count() != 1
+                        || !text.contains(&format!("<color name=\"{name}\">"))
+                })
+            {
+                Some(format!("it may hold other resources besides {reference}"))
+            } else {
+                sources
+                    .iter()
+                    .find(|(source, text)| source != path && refers_to(text, &reference))
+                    .map(|(source, _)| format!("{} refers to {reference}", source.display()))
+            };
+            let reason = keep.clone().unwrap_or_else(|| {
+                format!("nothing in the res directory or its manifest refers to {reference}")
+            });
+            (path.clone(), keep.is_none(), reason)
+        })
+        .collect();
+
+    // Another version of a resource that stays keeps the one beside it: a
+    // device that matches none of the others' qualifiers would otherwise
+    // have none, which the build does not catch.
+    let written: Vec<String> = written
+        .iter()
+        .map(|path| resource_reference(path))
+        .collect();
+    while let Some((index, other, reference)) =
+        plan.iter().enumerate().find_map(|(index, entry)| {
+            let reference = resource_reference(&entry.0);
+            let (kind, name) = reference.trim_start_matches('@').split_once('/')?;
+            if !entry.1 || written.contains(&reference) {
+                return None;
+            }
+            // Every file in every folder, following links; a values file
+            // counts when it quotes the name anywhere.
+            let other = std::fs::read_dir(res)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|dir| dir.path())
+                .filter(|dir| dir.is_dir())
+                .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
+                .map(|file| file.path())
+                .find(|other| {
+                    let folder = folder_type(other);
+                    let defines = (folder == kind && android_resource_name(other) == Some(name))
+                        || (folder == "values"
+                            && read(other).map_or(true, |text| {
+                                text.contains(&format!("\"{name}\""))
+                                    || text.contains(&format!("'{name}'"))
+                            }));
+                    defines
+                        && other.is_file()
+                        && *other != entry.0
+                        && !skipped(other)
+                        && !plan
+                            .iter()
+                            .any(|(path, delete, _)| *delete && path == other)
+                })?;
+            Some((index, other, reference))
+        })
+    {
+        plan[index].1 = false;
+        plan[index].2 = format!(
+            "{} also defines {reference}, and removing one version can leave some devices \
+             without it",
+            other.display()
+        );
+    }
+    plan
+}
+
+/// How XML refers to the resource a file in `res/<type>[-qualifiers]/`
+/// defines. The only values file vdt treats as its own holds a color.
+fn resource_reference(path: &Path) -> String {
+    let kind = match folder_type(path) {
+        "values" => "color",
+        other => other,
+    };
+    format!(
+        "@{kind}/{}",
+        android_resource_name(path).unwrap_or_default()
+    )
+}
+
+/// The resource type of the `res/<type>[-qualifiers]/` folder `path` is in.
+fn folder_type(path: &Path) -> &str {
+    let folder = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(OsStr::to_str);
+    folder
+        .and_then(|folder| folder.split('-').next())
+        .unwrap_or_default()
+}
+
+/// Whether `text` names `reference` as `type/name`, which covers `@type/name`
+/// and `@package:type/name`, or as `type.name`, which covers an `R.type.name`
+/// field, and not as part of a longer name.
+fn refers_to(text: &str, reference: &str) -> bool {
+    let Some((kind, name)) = reference.trim_start_matches('@').split_once('/') else {
+        return false;
+    };
+    let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    [format!("{kind}/{name}"), format!("{kind}.{name}")]
+        .iter()
+        .any(|needle| {
+            text.match_indices(needle.as_str()).any(|(start, _)| {
+                !text[..start].ends_with(identifier)
+                    && !text[start + needle.len()..].starts_with(identifier)
+            })
+        })
 }
 
 /// Serialize a drawable, shortening its numbers first when asked.

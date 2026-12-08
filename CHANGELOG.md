@@ -20,7 +20,10 @@ follow [Semantic Versioning](https://semver.org/).
   overflow out. The artwork's clips are measured by their boxes, so a clip
   that is not a rectangle can still let the fit add one it did not need. The
   added clip is counted in `clip_paths` and `path_commands`, and it needs API
-  24 when the artwork has a clip of its own.
+  24 when the artwork has a clip of its own. In a `--legacy` icon over a solid
+  background, the clip folds into the keyline circle, so the icon keeps the
+  single clip API 21 draws. Over any other background, a clipped foreground
+  makes the legacy icon need API 24, which writes lossless WebP fallbacks.
   `content_bounds` keep their meaning: painted bounds limited to the viewBox,
   which is now also what the fitted drawable paints.
 

@@ -6,8 +6,8 @@ use serde::Serialize;
 
 use crate::analysis::{Bounds, Diagnostic, DiagnosticCode, Severity};
 use crate::vector::{
-    Color, FillRule, LineCap, LineJoin, Paint, PathCommand, PathData, VectorClip, VectorDrawable,
-    VectorGroup, VectorNode, VectorPath,
+    ClipOp, Color, FillRule, LineCap, LineJoin, Paint, PathCommand, PathData, VectorClip,
+    VectorDrawable, VectorGroup, VectorNode, VectorPath,
 };
 
 /// Edge length in dp of every adaptive icon layer.
@@ -247,15 +247,11 @@ pub(crate) fn fit_square(drawable: &mut VectorDrawable, canvas: f32, fit: Fit) -
         PathCommand::Line(viewport.left, viewport.bottom),
         PathCommand::Close,
     ]);
-    let mut children = vec![VectorNode::ClipPath(VectorClip::intersect(rect))];
-    let nodes = std::mem::take(&mut drawable.children);
-    // The source's own root-level clips must stay scoped to its content.
-    if contains_clip(&nodes) {
-        children.push(VectorNode::Group(VectorGroup::new(nodes)));
-    } else {
-        children.extend(nodes);
-    }
-    drawable.children = children;
+    // The layer is the drawable's only content, so its own root-level clips
+    // after this one only narrow it further and need no group of their own.
+    drawable
+        .children
+        .insert(0, VectorNode::ClipPath(VectorClip::intersect(rect)));
     true
 }
 
@@ -448,20 +444,55 @@ pub(crate) fn legacy_mapping() -> (f32, f32) {
 /// A layer with clip paths of its own is wrapped in a group so its clips
 /// cannot reach the layer after it. Layers without clips are not wrapped,
 /// which keeps the drawable at the single clip API 21 applies reliably.
+///
+/// A foreground whose only clip is the rectangle a fit gives it, over a solid
+/// background, keeps that single clip too: the background is drawn as the
+/// keyline circle itself, and one clip of the circle cut to the rectangle
+/// scopes the foreground.
 pub(crate) fn legacy_icon(
     background: &VectorDrawable,
     foreground: &VectorDrawable,
 ) -> VectorDrawable {
     let (scale, offset) = legacy_mapping();
     let center = LEGACY_ICON_SIZE / 2.0;
-    let mut children = vec![VectorNode::ClipPath(VectorClip::intersect(circle(
-        center,
-        center,
-        LEGACY_ICON_KEYLINE / 2.0,
-    )))];
-    for layer in [background, foreground] {
+    let radius = LEGACY_ICON_KEYLINE / 2.0;
+    let keyline = circle(center, center, radius);
+    let [mut back, front] = [background, foreground].map(|layer| {
         let mut nodes = layer.children.clone();
         transform_nodes(&mut nodes, scale, offset, offset);
+        nodes
+    });
+    if let ([VectorNode::Path(plate)], [VectorNode::ClipPath(clip), rest @ ..]) =
+        (&mut back[..], &front[..])
+        && plate.stroke.is_none()
+        && matches!(plate.fill, Some(Paint::Solid(_)))
+        && rect_of(&plate.path_data).is_some_and(|plate| {
+            plate.left <= center - radius
+                && plate.top <= center - radius
+                && plate.right >= center + radius
+                && plate.bottom >= center + radius
+        })
+        && clip.op == ClipOp::Intersect
+        && let [shape] = &clip.shapes[..]
+        && let Some(rect) = rect_of(&shape.data)
+        && !contains_clip(rest)
+    {
+        plate.path_data = keyline;
+        let mut children = back.clone();
+        children.push(VectorNode::ClipPath(VectorClip::intersect(circle_in_rect(
+            center, center, radius, rect,
+        ))));
+        children.extend_from_slice(rest);
+        return VectorDrawable {
+            width_dp: LEGACY_ICON_SIZE,
+            height_dp: LEGACY_ICON_SIZE,
+            viewport_width: LEGACY_ICON_SIZE,
+            viewport_height: LEGACY_ICON_SIZE,
+            children,
+        };
+    }
+    let mut children = vec![VectorNode::ClipPath(VectorClip::intersect(keyline))];
+    for nodes in [back, front] {
         if contains_clip(&nodes) {
             children.push(VectorNode::Group(VectorGroup::new(nodes)));
         } else {
@@ -475,6 +506,152 @@ pub(crate) fn legacy_icon(
         viewport_height: LEGACY_ICON_SIZE,
         children,
     }
+}
+
+/// The bounds of path data that is one closed axis-aligned rectangle.
+fn rect_of(data: &PathData) -> Option<Bounds> {
+    let [
+        PathCommand::Move(x0, y0),
+        PathCommand::Line(x1, y1),
+        PathCommand::Line(x2, y2),
+        PathCommand::Line(x3, y3),
+        PathCommand::Close,
+    ] = data.0[..]
+    else {
+        return None;
+    };
+    let corners = [(x0, y0), (x1, y1), (x2, y2), (x3, y3)];
+    // Each side runs along one axis, so the four corners are a rectangle.
+    let axis_aligned = (0..4).all(|i| {
+        let ((ax, ay), (bx, by)) = (corners[i], corners[(i + 1) % 4]);
+        ax == bx || ay == by
+    });
+    let xs = corners.map(|corner| corner.0);
+    let ys = corners.map(|corner| corner.1);
+    let bounds = Bounds {
+        left: xs.into_iter().fold(f32::INFINITY, f32::min),
+        top: ys.into_iter().fold(f32::INFINITY, f32::min),
+        right: xs.into_iter().fold(f32::NEG_INFINITY, f32::max),
+        bottom: ys.into_iter().fold(f32::NEG_INFINITY, f32::max),
+    };
+    (axis_aligned && bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
+}
+
+/// The circle at (`cx`, `cy`) cut to `rect`, which holds its centre: arcs
+/// of the circle inside the rectangle, joined by the rectangle's sides.
+fn circle_in_rect(cx: f32, cy: f32, r: f32, rect: Bounds) -> PathData {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let inside = |x: f32, y: f32| {
+        let slack = r * 1e-4;
+        x >= rect.left - slack
+            && x <= rect.right + slack
+            && y >= rect.top - slack
+            && y <= rect.bottom + slack
+    };
+    // The corners of the region: the rectangle's corners inside the circle,
+    // and the points where the circle crosses the rectangle's sides.
+    let mut corners = Vec::new();
+    for (x, y) in [
+        (rect.left, rect.top),
+        (rect.right, rect.top),
+        (rect.right, rect.bottom),
+        (rect.left, rect.bottom),
+    ] {
+        if (x - cx).hypot(y - cy) <= r {
+            corners.push((y - cy).atan2(x - cx));
+        }
+    }
+    for x in [rect.left, rect.right] {
+        let dx = x - cx;
+        if dx.abs() < r {
+            let dy = (r * r - dx * dx).sqrt();
+            for y in [cy - dy, cy + dy] {
+                if inside(x, y) {
+                    corners.push((y - cy).atan2(dx));
+                }
+            }
+        }
+    }
+    for y in [rect.top, rect.bottom] {
+        let dy = y - cy;
+        if dy.abs() < r {
+            let dx = (r * r - dy * dy).sqrt();
+            for x in [cx - dx, cx + dx] {
+                if inside(x, y) {
+                    corners.push(dy.atan2(x - cx));
+                }
+            }
+        }
+    }
+    corners.sort_by(f32::total_cmp);
+    corners.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+    if corners.len() < 2 {
+        return circle(cx, cy, r);
+    }
+    // A corner of the rectangle sits further out than the circle, so it is
+    // found again from its angle by walking out to the rectangle's edge.
+    let point = |angle: f32| {
+        let (sin, cos) = angle.sin_cos();
+        let reach = [
+            (cos < 0.0).then(|| (rect.left - cx) / cos),
+            (cos > 0.0).then(|| (rect.right - cx) / cos),
+            (sin < 0.0).then(|| (rect.top - cy) / sin),
+            (sin > 0.0).then(|| (rect.bottom - cy) / sin),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(r, f32::min);
+        (cx + reach * cos, cy + reach * sin)
+    };
+    let (x, y) = point(corners[0]);
+    let mut commands = vec![PathCommand::Move(x, y)];
+    for (index, &start) in corners.iter().enumerate() {
+        let mut end = corners[(index + 1) % corners.len()];
+        if end <= start {
+            end += TAU;
+        }
+        let middle = (start + end) / 2.0;
+        if inside(cx + r * middle.cos(), cy + r * middle.sin()) {
+            // An arc, in cubics of at most a quarter turn each.
+            let pieces = ((end - start) / FRAC_PI_2).ceil().max(1.0);
+            let step = (end - start) / pieces;
+            let k = 4.0 / 3.0 * (step / 4.0).tan() * r;
+            for piece in 0..pieces as usize {
+                let a = start + step * piece as f32;
+                let b = a + step;
+                let (sa, ca) = a.sin_cos();
+                let (sb, cb) = b.sin_cos();
+                commands.push(PathCommand::Cubic(
+                    cx + r * ca - k * sa,
+                    cy + r * sa + k * ca,
+                    cx + r * cb + k * sb,
+                    cy + r * sb - k * cb,
+                    cx + r * cb,
+                    cy + r * sb,
+                ));
+            }
+        } else {
+            // Along the rectangle, through any corner of it between the two.
+            for corner in [
+                (rect.left, rect.top),
+                (rect.right, rect.top),
+                (rect.right, rect.bottom),
+                (rect.left, rect.bottom),
+            ] {
+                let mut angle = (corner.1 - cy).atan2(corner.0 - cx);
+                if angle < start {
+                    angle += TAU;
+                }
+                if angle > start && angle < end && (corner.0 - cx).hypot(corner.1 - cy) > r {
+                    commands.push(PathCommand::Line(corner.0, corner.1));
+                }
+            }
+            let (x, y) = point(end);
+            commands.push(PathCommand::Line(x, y));
+        }
+    }
+    commands.push(PathCommand::Close);
+    PathData(commands)
 }
 
 fn contains_clip(nodes: &[VectorNode]) -> bool {

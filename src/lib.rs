@@ -238,7 +238,10 @@ impl Asset {
     /// alone and tints it with the system color, so color in the source cannot
     /// survive. Use [`NOTIFICATION_ICON_SIZE`] as the fit for artwork that
     /// already carries its own padding, such as a Material system icon, and
-    /// [`NOTIFICATION_ICON_LIVE_AREA`] for artwork drawn edge to edge.
+    /// [`NOTIFICATION_ICON_LIVE_AREA`] for artwork drawn edge to edge. Paint
+    /// past the source viewport stays hidden, as it is in a browser: when the
+    /// canvas would show it, the fit adds a clip to the viewport, which needs
+    /// API 24 if the artwork has clips of its own.
     pub fn to_notification_icon(&mut self, fit: Fit) -> Result<Flattening> {
         if !(fit.size > 0.0 && fit.size <= notification::NOTIFICATION_ICON_SIZE) {
             return Err(Error::InvalidInput(format!(
@@ -389,14 +392,26 @@ impl Asset {
     /// first.
     ///
     /// The result needs API 24 when a layer uses gradients, even-odd fills, or
-    /// clip paths of its own. [`Asset::to_webp`] renders a lossless fallback
-    /// for earlier devices.
+    /// clip paths of its own, including the clip a fit gives a foreground
+    /// whose paint reaches past its viewBox, unless the background is one
+    /// solid color. [`Asset::to_webp`] renders a lossless fallback for
+    /// earlier devices.
     pub fn legacy_launcher_icon(background: &Asset, foreground: &Asset) -> Asset {
         let (scale, offset) = adaptive::legacy_mapping();
         let mut asset = Self::synthesized(
             adaptive::legacy_icon(&background.drawable, &foreground.drawable),
             &[background, foreground],
         );
+        // A foreground's fit clip merged into the keyline is one clip fewer,
+        // with geometry of its own.
+        if !matches!(
+            asset.drawable.children.first(),
+            Some(vector::VectorNode::ClipPath(_))
+        ) {
+            let metrics = &mut asset.analysis.metrics;
+            metrics.clip_paths -= 1;
+            metrics.path_commands = kotlin::commands(&asset.drawable.children);
+        }
         if let Some(bounds) = &mut asset.analysis.metrics.content_bounds {
             let map = |value: f32| (value * scale + offset).clamp(0.0, adaptive::LEGACY_ICON_SIZE);
             *bounds = Bounds {

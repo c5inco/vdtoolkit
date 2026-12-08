@@ -2298,9 +2298,12 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
     let bleed = r##"<rect x="-10" y="-10" width="128" height="128" fill="#000"/>"##;
     let narrow = fitted(bleed, "0 0 108 108", 107.8);
     assert_eq!(narrow.analysis.metrics.clip_paths, 1);
-    // Paint is measured, not sampled: a gradient that paints only a tenth
-    // of a dp at 26.5dp, between the pixel centres of a 432px render, still
-    // takes the clip, and a tiny fit costs no more than a large one.
+    // At 10px per dp the viewBox starts at pixel 1.
+    assert_eq!(first_painted(&narrow, 1080), (1, 1));
+    // Paint is measured, not sampled: the gradient paints only a tenth of a
+    // dp at 26.5dp, between the pixel centres of a 432px render, but its
+    // shape crosses the edge, so it takes the clip. A tiny fit costs no more
+    // than a large one.
     let band = r##"<defs><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="-2" x2="0">
         <stop offset="0.45" stop-opacity="0"/><stop offset="0.5"/><stop offset="0.55" stop-opacity="0"/>
         </linearGradient></defs><rect x="-2" y="40" width="22" height="20" fill="url(#b)"/>"##;
@@ -2343,6 +2346,28 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
         .fit_adaptive_layer(vdtoolkit::Fit::contain(52.0))
         .unwrap();
     assert_eq!(dashed.analysis.metrics.clip_paths, 1);
+    assert_eq!(first_painted(&dashed, 108).1, 28);
+    // A cover fit below the canvas insets only the shorter side: at 72dp a
+    // 2:1 viewBox spans the whole width and rows 18..90, so paint above it
+    // is clipped at row 18 while the canvas crops the sides.
+    let cover = {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24">
+            <rect x="-4" y="-2" width="56" height="10" fill="#000"/></svg>"##;
+        let mut asset = vdtoolkit::convert(svg).unwrap();
+        asset
+            .fit_adaptive_layer(vdtoolkit::Fit::cover(72.0))
+            .unwrap();
+        asset
+    };
+    assert_eq!(cover.analysis.metrics.clip_paths, 1);
+    assert_eq!(first_painted(&cover, 108), (0, 18));
+    // Over a solid background the legacy icon folds the foreground's clip
+    // into its keyline circle, so it keeps the single clip API 21 draws.
+    let background = vdtoolkit::Asset::solid_adaptive_layer("#3DDC84").unwrap();
+    let legacy = vdtoolkit::Asset::legacy_launcher_icon(&background, &circle);
+    assert_eq!(legacy.analysis.minimum_api, Some(21));
+    assert_eq!(legacy.to_xml().matches("<clip-path").count(), 1);
+    assert_eq!(legacy.analysis.metrics.clip_paths, 1);
     // A notification icon fitted inside its canvas keeps the clip too: at
     // 20dp the viewBox lands on 2..22dp, pixels 8..88 at 4px per dp.
     let mut notification = vdtoolkit::convert(

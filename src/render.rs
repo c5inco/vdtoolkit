@@ -9,11 +9,10 @@
 use tiny_skia as sk;
 
 use crate::analysis::Bounds;
-use crate::vector::serializes_nonzero;
-
 use crate::vector::{
     BlendMode, ClipOp, FillRule, LineCap, LineJoin, MaskKind, Paint, PathCommand, PathData,
     TileMode, VectorClip, VectorDrawable, VectorGroup, VectorMask, VectorNode, VectorPath,
+    serializes_nonzero,
 };
 
 /// Render `drawable` scaled from its viewport to `width` × `height` pixels.

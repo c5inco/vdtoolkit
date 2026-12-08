@@ -150,51 +150,103 @@ pub enum FitMode {
     Cover,
 }
 
+/// What a fit scales into its square and centers on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FitTo {
+    /// The SVG's viewBox, the frame a browser shows. Artwork drawn off-center
+    /// in its viewBox stays off-center on the canvas.
+    #[default]
+    #[serde(rename = "viewbox")]
+    ViewBox,
+    /// The painted content of a foreground or monochrome layer;
+    /// [`Asset::to_icon`](crate::Asset::to_icon) places a background by its
+    /// viewBox. The bounds of what it paints, limited to the
+    /// viewBox and measured by rendering so clips and masks count, are
+    /// scaled into the square and centered on the canvas. Paint past the viewBox
+    /// stays hidden, as it is in the SVG. Artwork with nothing painted falls
+    /// back to the viewBox.
+    Content,
+    /// A region in dp on the canvas where a [`FitTo::ViewBox`] fit of the
+    /// same size and mode places the artwork, scaled into the square and
+    /// centered instead of the viewBox. Pass the union of
+    /// [`Asset::content_region`](crate::Asset::content_region) of several
+    /// layers so they keep their alignment, as a foreground and its
+    /// monochrome version must.
+    Region(Bounds),
+}
+
 /// Where artwork is placed on an icon canvas: the centered square it is
-/// scaled to, and whether it fits inside that square or covers it.
+/// scaled to, whether it fits inside that square or covers it, and what is
+/// scaled into it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Fit {
     /// Edge length in dp of the centered square.
     pub size: f32,
     /// Whether the artwork fits inside the square or covers it.
     pub mode: FitMode,
+    /// What is scaled into the square and centered: the viewBox, by default,
+    /// or the painted content.
+    pub to: FitTo,
 }
 
 impl Fit {
-    /// Scale the whole source into a centered `size` dp square.
+    /// Scale the whole source viewBox into a centered `size` dp square.
     pub const fn contain(size: f32) -> Self {
         Self {
             size,
             mode: FitMode::Contain,
+            to: FitTo::ViewBox,
         }
     }
 
-    /// Scale the source until it covers a centered `size` dp square.
+    /// Scale the source viewBox until it covers a centered `size` dp square.
     pub const fn cover(size: f32) -> Self {
         Self {
             size,
             mode: FitMode::Cover,
+            to: FitTo::ViewBox,
         }
     }
 
     /// Uniform scale and the offsets that center the scaled source on a
     /// `canvas` dp square. Under [`FitMode::Cover`] the offsets are negative
     /// on the axis that overflows.
+    ///
+    /// A [`FitTo::Region`] is scaled into the square and centered instead
+    /// of the viewBox. [`FitTo::Content`] has to be resolved to a region
+    /// first, which takes the asset's content bounds; here it places the
+    /// viewBox.
     pub(crate) fn placement(
         self,
         viewport_width: f32,
         viewport_height: f32,
         canvas: f32,
     ) -> (f32, f32, f32) {
-        let extent = match self.mode {
-            FitMode::Contain => viewport_width.max(viewport_height),
-            FitMode::Cover => viewport_width.min(viewport_height),
+        let extent = |width: f32, height: f32| match self.mode {
+            FitMode::Contain => width.max(height),
+            FitMode::Cover => width.min(height),
         };
-        let scale = self.size / extent;
+        let scale = self.size / extent(viewport_width, viewport_height);
+        let dx = (canvas - viewport_width * scale) / 2.0;
+        let dy = (canvas - viewport_height * scale) / 2.0;
+        let FitTo::Region(region) = self.to else {
+            return (scale, dx, dy);
+        };
+        let (width, height) = (region.right - region.left, region.bottom - region.top);
+        let valid = |side: f32| side.is_finite() && side > 0.0;
+        if !(valid(width) && valid(height)) {
+            return (scale, dx, dy);
+        }
+        let extent = extent(width, height);
+        // Scale the region about its own center into the square, then move
+        // that center onto the canvas center.
+        let zoom = self.size / extent;
+        let center = canvas / 2.0;
         (
-            scale,
-            (canvas - viewport_width * scale) / 2.0,
-            (canvas - viewport_height * scale) / 2.0,
+            scale * zoom,
+            center + (dx - (region.left + width / 2.0)) * zoom,
+            center + (dy - (region.top + height / 2.0)) * zoom,
         )
     }
 
@@ -212,7 +264,8 @@ impl Fit {
 
 /// Move the drawable onto a square canvas, scaling its content uniformly so
 /// the source viewport fits inside, or covers, a centered square of `fit`
-/// units.
+/// units. Under [`FitTo::Region`] the region is scaled into the square
+/// instead, and the viewport may then overflow the canvas, which crops it.
 ///
 /// Uniform scaling and translation are applied to geometry, stroke widths, and
 /// gradient coordinates, so rendering is unchanged apart from placement. Under
@@ -292,6 +345,101 @@ fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
                 || shown.right > viewport.right + slack
                 || shown.bottom > viewport.bottom + slack)
     })
+}
+
+/// The part of `geometry`, content bounds in the drawable's viewport units,
+/// that rendering actually paints, or `None` when nothing in it is painted.
+///
+/// Content bounds come from path geometry before clipping, so a clip or a
+/// mask can leave much of them empty. The box is rendered at
+/// [`ADAPTIVE_ICON_MAX_PIXELS`](crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS)
+/// across, and a measured edge within a pixel of the geometric one is the
+/// geometric one, so unclipped artwork keeps its exact bounds. Clipped
+/// artwork is measured to within a pixel of a second render over what it
+/// paints, about 0.15dp once a 66dp fit scales it.
+pub(crate) fn painted_bounds(drawable: &VectorDrawable, geometry: Bounds) -> Option<Bounds> {
+    // A clip that leaves a small part of the geometry is measured coarsely
+    // at first, so measure again over what the first pass found. The first
+    // pass can miss a faint antialiased edge pixel, so the second looks one
+    // first-pass pixel further on every side.
+    let first = painted_within(drawable, geometry)?;
+    if first == geometry {
+        return Some(first);
+    }
+    let pad = (geometry.right - geometry.left).max(geometry.bottom - geometry.top)
+        / crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS as f32;
+    painted_within(
+        drawable,
+        Bounds {
+            left: (first.left - pad).max(geometry.left),
+            top: (first.top - pad).max(geometry.top),
+            right: (first.right + pad).min(geometry.right),
+            bottom: (first.bottom + pad).min(geometry.bottom),
+        },
+    )
+}
+
+/// One measuring pass of [`painted_bounds`] over `region`.
+fn painted_within(drawable: &VectorDrawable, region: Bounds) -> Option<Bounds> {
+    let extent = (region.right - region.left).max(region.bottom - region.top);
+    if !extent.is_finite() || extent <= 0.0 {
+        return None;
+    }
+    let size = crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS;
+    let scale = size as f32 / extent;
+    let mut probe = drawable.clone();
+    transform_nodes(
+        &mut probe.children,
+        scale,
+        -region.left * scale,
+        -region.top * scale,
+    );
+    probe.viewport_width = size as f32;
+    probe.viewport_height = size as f32;
+    let pixmap = crate::render::render(&probe, size, size)?;
+    // The probe is square, so on a region's shorter side it also shows paint
+    // past the region, which is past the viewBox; only the region counts.
+    // A partial last row or column is left out, since it can hold paint
+    // past the viewBox alone; content reaching it is within a pixel of the
+    // edge, which the measure snaps to anyway. The measure resolves one
+    // pixel, so a region thinner than that is measured as one pixel.
+    let width = ((region.right - region.left) * scale).floor().max(1.0) as u32;
+    let height = ((region.bottom - region.top) * scale).floor().max(1.0) as u32;
+    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+    for (index, _) in pixmap
+        .pixels()
+        .iter()
+        .enumerate()
+        .filter(|(_, color)| color.alpha() > PAINTED_ALPHA)
+    {
+        let (x, y) = (index as u32 % size, index as u32 / size);
+        if x >= width || y >= height {
+            continue;
+        }
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + 1);
+        bottom = bottom.max(y + 1);
+    }
+    if left > right {
+        return None;
+    }
+    let pixel = 1.0 / scale;
+    let edge = |pixels: u32, origin: f32, exact: f32| {
+        let measured = origin + pixels as f32 * pixel;
+        if (measured - exact).abs() <= pixel {
+            exact
+        } else {
+            measured
+        }
+    };
+    let bounds = Bounds {
+        left: edge(left, region.left, region.left).max(region.left),
+        top: edge(top, region.top, region.top).max(region.top),
+        right: edge(right, region.left, region.right).min(region.right),
+        bottom: edge(bottom, region.top, region.bottom).min(region.bottom),
+    };
+    (bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
 }
 
 fn transform_nodes(nodes: &mut [VectorNode], scale: f32, dx: f32, dy: f32) {

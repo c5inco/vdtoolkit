@@ -29,7 +29,7 @@ use std::path::Path;
 #[doc(hidden)]
 pub use adaptive::{
     ADAPTIVE_ICON_MASK_RADIUS, ADAPTIVE_ICON_SAFE_RADIUS, ADAPTIVE_ICON_SAFE_ZONE,
-    ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_VISIBLE_DIAMETER, Fit, FitMode, LEGACY_ICON_DENSITIES,
+    ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_VISIBLE_DIAMETER, Fit, FitMode, FitTo, LEGACY_ICON_DENSITIES,
     LEGACY_ICON_KEYLINE, LEGACY_ICON_SIZE, adaptive_icon_xml, color_resource_xml,
 };
 #[doc(hidden)]
@@ -217,6 +217,12 @@ impl Asset {
     /// preserved. Paint past the source viewport stays hidden, as it is in a
     /// browser: when the layer would show it, the fit adds a clip to the
     /// viewport, which needs API 24 if the artwork has clips of its own.
+    ///
+    /// With [`FitTo::Content`] the painted content, not the viewport, is
+    /// scaled into the square and centered, which corrects artwork drawn
+    /// off-center in its viewBox. The viewBox clip still applies, so the
+    /// layer shows what the SVG shows. This applies to whatever layer it is
+    /// given; [`Asset::to_icon`] is what keeps a background on its viewBox.
     pub fn fit_adaptive_layer(&mut self, fit: Fit) -> Result<()> {
         if !(fit.size > 0.0 && fit.size <= adaptive::ADAPTIVE_ICON_SIZE) {
             return Err(Error::InvalidInput(format!(
@@ -270,9 +276,53 @@ impl Asset {
         Ok(flattening)
     }
 
+    /// Where the painted content of this unfitted asset lands on the 108dp
+    /// adaptive layer when `fit`'s size and mode place its viewBox, or `None`
+    /// when nothing is painted.
+    ///
+    /// These are the bounds of what it paints, limited to the viewBox, as the
+    /// fit maps them. They are measured by rendering, so paint that a clip or
+    /// a mask hides does not count. Pass the union of several layers' regions as [`FitTo::Region`]
+    /// to center them together, so a foreground and its monochrome version
+    /// keep their alignment.
+    pub fn content_region(&self, fit: Fit) -> Option<Bounds> {
+        self.content_on(adaptive::ADAPTIVE_ICON_SIZE, fit)
+    }
+
+    /// Content bounds mapped by a viewBox fit of `fit`'s size and mode onto a
+    /// `canvas` dp square.
+    fn content_on(&self, canvas: f32, fit: Fit) -> Option<Bounds> {
+        let metrics = &self.analysis.metrics;
+        let fit = Fit {
+            to: FitTo::ViewBox,
+            ..fit
+        };
+        let (scale, dx, dy) =
+            fit.placement(metrics.viewport_width, metrics.viewport_height, canvas);
+        let geometry = metrics.content_bounds?;
+        adaptive::painted_bounds(&self.drawable, geometry).map(|bounds| Bounds {
+            left: bounds.left * scale + dx,
+            top: bounds.top * scale + dy,
+            right: bounds.right * scale + dx,
+            bottom: bounds.bottom * scale + dy,
+        })
+    }
+
     /// Scale the content uniformly into, or over, a centered `fit` dp square
     /// on a `canvas` dp square, updating the metrics that placement changes.
     fn fit_canvas(&mut self, canvas: f32, fit: Fit) {
+        // Content is centered as the region it occupies under a viewBox fit,
+        // which a region fit then scales into the square. Artwork with
+        // nothing painted has nothing to center, so its viewBox is placed.
+        let fit = match fit.to {
+            FitTo::Content => Fit {
+                to: self
+                    .content_on(canvas, fit)
+                    .map_or(FitTo::ViewBox, FitTo::Region),
+                ..fit
+            },
+            FitTo::ViewBox | FitTo::Region(_) => fit,
+        };
         let metrics = &self.analysis.metrics;
         let (scale, dx, dy) =
             fit.placement(metrics.viewport_width, metrics.viewport_height, canvas);
@@ -291,12 +341,17 @@ impl Asset {
             metrics.clip_paths += 1;
             metrics.path_commands += 5;
         }
-        if let Some(bounds) = &mut metrics.content_bounds {
-            bounds.left = bounds.left * scale + dx;
-            bounds.top = bounds.top * scale + dy;
-            bounds.right = bounds.right * scale + dx;
-            bounds.bottom = bounds.bottom * scale + dy;
-        }
+        // Content bounds stay limited to the viewport, which is now the
+        // canvas: a content fit can scale the source viewBox past it.
+        metrics.content_bounds = metrics.content_bounds.and_then(|bounds| {
+            let bounds = Bounds {
+                left: (bounds.left * scale + dx).max(0.0),
+                top: (bounds.top * scale + dy).max(0.0),
+                right: (bounds.right * scale + dx).min(canvas),
+                bottom: (bounds.bottom * scale + dy).min(canvas),
+            };
+            (bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
+        });
         // A clip beside the artwork's own clips needs API 24 in a drawable,
         // and the note names it even when a gradient already needs API 24.
         // The fit never lowers the level, so a draw-target asset, which needs

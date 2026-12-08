@@ -136,8 +136,12 @@ inspect again.
 
 - Inspect before you generate, with the options you will generate with.
 - Changing options, such as the `--fit` a diagnostic suggests, is yours to
-  do. Changing the artwork changes how it looks: say what you would change
-  and why, and get the user's agreement before editing the SVG.
+  do. For a launcher icon whose art is off-centre in its viewBox (`VDT028`),
+  use `--fit-to content` rather than editing the viewBox, unless the offset
+  is deliberate optical centring; say which you chose. With a monochrome
+  layer it centres the two layers' combined content, so inspect again. Changing the
+  artwork changes how it looks: say what you would change and why, and get
+  the user's agreement before editing the SVG.
 - Never make an error go away by deleting content silently, and never
   hand-edit the XML vdt writes.
 - Ask before deleting existing resources yourself. `adaptive --legacy`

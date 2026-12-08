@@ -45,7 +45,8 @@ tree, and a file that fails is named on stderr while the rest still convert.
    vdt inspect hero.svg --format json
    ```
 
-   Pass the same `--fit` and `--background-fit` you will give the generator.
+   Pass the same `--fit`, `--fit-to`, and `--background-fit` you will give the
+   generator.
 
 2. **Read the report.** `compatibility` is `exact` or
    `exact_with_normalization` when the file converts. Each diagnostic has a

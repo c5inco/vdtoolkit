@@ -332,6 +332,10 @@ pub enum DiagnosticCode {
     /// The drawing is too large for the one method a target writes it into.
     #[serde(rename = "VDT027")]
     TooLargeToCompile,
+    /// Adaptive foreground or monochrome content is centered away from the
+    /// layer's center, because the artwork is off-center in its viewBox.
+    #[serde(rename = "VDT028")]
+    OffCenterContent,
 }
 
 impl DiagnosticCode {
@@ -365,6 +369,7 @@ impl DiagnosticCode {
             Self::BackgroundImageResolution => "VDT025",
             Self::ForegroundOpaque => "VDT026",
             Self::TooLargeToCompile => "VDT027",
+            Self::OffCenterContent => "VDT028",
         }
     }
 }

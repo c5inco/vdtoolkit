@@ -14,10 +14,13 @@ follow [Semantic Versioning](https://semver.org/).
   clip because Android and Compose clip at the viewport, but a fit that placed
   the viewBox inside a larger canvas revealed that paint. When the layer would
   show it, the fit now adds a `<clip-path>` of the placed viewBox, so the
-  drawable matches the SVG and `VDT019` measures what Android paints. Artwork
-  that stays inside its viewBox, or whose own clips already hide the overflow,
-  is written as before. The added clip is counted in `clip_paths` and
-  `path_commands`, and it needs API 24 when the artwork has a clip of its own.
+  drawable matches the SVG and `VDT019` measures what Android paints. The
+  overflow is measured from the geometry, so artwork that stays inside its
+  viewBox is written as before, and so is artwork whose own clips keep the
+  overflow out. The artwork's clips are measured by their boxes, so a clip
+  that is not a rectangle can still let the fit add one it did not need. The
+  added clip is counted in `clip_paths` and `path_commands`, and it needs API
+  24 when the artwork has a clip of its own.
   `content_bounds` keep their meaning: painted bounds limited to the viewBox,
   which is now also what the fitted drawable paints.
 

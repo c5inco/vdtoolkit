@@ -9,6 +9,7 @@
 use tiny_skia as sk;
 
 use crate::analysis::Bounds;
+use crate::vector::serializes_nonzero;
 
 use crate::vector::{
     BlendMode, ClipOp, FillRule, LineCap, LineJoin, MaskKind, Paint, PathCommand, PathData,
@@ -286,19 +287,21 @@ fn measure_nodes(
                 measure_nodes(&group.children, transform, clip, painted);
             }
             VectorNode::Path(path) => {
-                let fills = path
-                    .fill
-                    .as_ref()
-                    .is_some_and(|fill| shader(fill, path.fill_alpha).is_some());
-                let strokes = path
-                    .stroke
-                    .as_ref()
-                    .is_some_and(|stroke| shader(stroke, path.stroke_alpha).is_some());
-                // A fill paints only inside the boxes of its subpaths, and
-                // a dashed outline lies inside the whole one, so each subpath
-                // is measured on its own, and stroked without its dashes.
-                let mut outline = stroke(path);
-                outline.dash = None;
+                // Paint that lowering counts as painting nothing is left
+                // out here too.
+                let fills = path.fill.as_ref().is_some_and(|fill| {
+                    serializes_nonzero(path.fill_alpha) && fill.paints_pixels()
+                });
+                let strokes = path.stroke.as_ref().is_some_and(|stroke| {
+                    serializes_nonzero(path.stroke_alpha)
+                        && serializes_nonzero(path.stroke_width)
+                        && stroke.paints_pixels()
+                });
+                // A fill paints only inside the boxes of its subpaths, so
+                // each subpath is measured on its own. Dashes start over on
+                // each one, as they do when drawing, and are measured with
+                // their caps.
+                let outline = stroke(path);
                 let scale = transform.get_scale();
                 let precision = scale.0.max(scale.1).max(1.0) * 16.0;
                 for subpath in subpaths(&path.path_data) {
@@ -307,8 +310,14 @@ fn measure_nodes(
                     };
                     // The outline is stroked before the transform, as
                     // drawing strokes it, so a scaled group scales its width.
+                    // Stroking ignores a dash, which drawing applies first.
                     let stroked = strokes
-                        .then(|| geometry.stroke(&outline, precision))
+                        .then(|| match &outline.dash {
+                            Some(dash) => {
+                                geometry.dash(dash, precision)?.stroke(&outline, precision)
+                            }
+                            None => geometry.stroke(&outline, precision),
+                        })
                         .flatten();
                     let fill = fills.then_some(geometry);
                     for shape in [fill, stroked].into_iter().flatten() {

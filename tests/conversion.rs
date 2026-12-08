@@ -2331,6 +2331,18 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
         107.8,
     );
     assert_eq!(sliver.analysis.metrics.clip_paths, 0);
+    // A dash's square cap reaches past the viewBox where the solid stroke,
+    // beveled at the corner, would not, so dashes are measured as drawn.
+    let mut dashed = vdtoolkit::convert_draw(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
+        <path d="M20 24L40 4L60 24" fill="none" stroke="#000" stroke-width="10"
+            stroke-linejoin="bevel" stroke-linecap="square" stroke-dasharray="27 100"/></svg>"##,
+    )
+    .unwrap();
+    dashed
+        .fit_adaptive_layer(vdtoolkit::Fit::contain(52.0))
+        .unwrap();
+    assert_eq!(dashed.analysis.metrics.clip_paths, 1);
     // A notification icon fitted inside its canvas keeps the clip too: at
     // 20dp the viewBox lands on 2..22dp, pixels 8..88 at 4px per dp.
     let mut notification = vdtoolkit::convert(
@@ -2347,11 +2359,13 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
     assert_eq!(first_painted(&notification, 96), (8, 8));
 
     // A clip of the artwork's own that already hides the overflow needs no
-    // second one, so the layer keeps API 21.
+    // second one, so the layer keeps API 21, and transparent paint across
+    // the edge does not count.
     let clip = |rect: &str| {
         format!(
             r##"<defs><clipPath id="c"><rect {rect}/></clipPath></defs>
-            <g clip-path="url(#c)"><circle cx="30" cy="50" r="6" fill="#000"/></g>"##
+            <g clip-path="url(#c)"><circle cx="30" cy="50" r="6" fill="#000"/></g>
+            <rect x="25" y="70" width="10" height="5" fill="#000" fill-opacity="0"/>"##
         )
     };
     let hidden = fitted(
@@ -2387,15 +2401,31 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
         "{:?}",
         dot.analysis.diagnostics
     );
-    // One that does not hide it takes the viewBox clip beside it, and two
-    // clips need API 24, which the fit reports.
-    let shown = fitted(
-        &clip(r#"x="20" y="27.5" width="60" height="50""#),
-        view_box,
-        52.0,
-    );
+    // One that does not hide it, and cuts the circle at its centre instead,
+    // takes the viewBox clip beside it, which keeps both cuts. Two clips need
+    // API 24, which the fit reports.
+    let cut = clip(r#"x="20" y="27.5" width="60" height="22.5""#);
+    let shown = fitted(&cut, view_box, 52.0);
     assert_eq!(first_painted(&shown, 108).0, 28);
+    let rgba = shown.render_rgba(108, 108).unwrap();
+    let last_row = (0..108 * 108)
+        .filter(|index| rgba[index * 4 + 3] > 0)
+        .map(|index| index / 108)
+        .max();
+    assert_eq!(last_row, Some(51));
+    assert_eq!(shown.to_xml().matches("<clip-path").count(), 2);
     assert_eq!(shown.analysis.metrics.clip_paths, 2);
+    let source =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}">{cut}</svg>"#);
+    assert_eq!(
+        shown.analysis.metrics.path_commands,
+        vdtoolkit::convert(source.as_bytes())
+            .unwrap()
+            .analysis
+            .metrics
+            .path_commands
+            + 5
+    );
     assert_eq!(shown.analysis.minimum_api, Some(24));
     assert!(
         shown

@@ -1585,6 +1585,10 @@ fn lower_radial_gradient(
     let b = (radius * sigma2).max(MINIMUM_EXTENT);
 
     if a <= MINIMUM_EXTENT || b <= MINIMUM_EXTENT {
+        // Too thin to draw as a gradient: whatever paints it, a fill or a
+        // stroke, draws the last stop, which `--strict` must not accept as
+        // exact.
+        require_normalization(compatibility, diagnostics, "elliptical radial gradient");
         return solid_from_last_stop(&stops).map(|(p, a)| (p, a, None));
     }
 

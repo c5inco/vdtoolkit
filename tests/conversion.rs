@@ -4982,6 +4982,25 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
         "{stdout}"
     );
     assert!(!stdout.contains("VDT011"), "{stdout}");
+
+    // An ellipse too thin to draw is painted with its last stop; --strict
+    // must not accept that as exact.
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="12" r="1" gradientTransform="scale(10000 1)">
+<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
+<path d="M2 2h20v20H2z" fill="url(#g)"/>
+</svg>"##,
+    )
+    .unwrap();
+    let (code, stdout, _) = run(&["check", "--strict"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        stdout
+            .contains("VDT011  rewritten without changing the drawing: elliptical radial gradient"),
+        "{stdout}"
+    );
 }
 
 #[test]

@@ -525,11 +525,10 @@ impl Resources {
                 let Ok(document) = roxmltree::Document::parse(&text) else {
                     continue;
                 };
-                for color in document
-                    .root_element()
-                    .children()
-                    .filter(|node| node.has_tag_name("color"))
-                {
+                for color in document.root_element().children().filter(|node| {
+                    node.has_tag_name("color")
+                        || (node.has_tag_name("item") && node.attribute("type") == Some("color"))
+                }) {
                     if let (Some(name), Some(value)) = (color.attribute("name"), color.text()) {
                         colors
                             .entry(name.to_owned())
@@ -770,16 +769,22 @@ impl Resources {
 /// How well a resource folder suits a high-density device on a recent API,
 /// or `None` when it is not a `kind` folder such a device in a light theme
 /// would read. Higher is better.
-type Rank = (u32, u32);
+type Rank = (u32, u32, u32);
 
 fn rank(dir: &str, kind: &str) -> Option<Rank> {
     let qualifiers = dir.strip_prefix(kind)?;
     if !(qualifiers.is_empty() || qualifiers.starts_with('-')) {
         return None;
     }
-    let (mut density, mut version) = (160, 0);
+    let (mut light, mut density, mut version) = (0, 160, 0);
     for qualifier in qualifiers.split('-').skip(1) {
         density = match qualifier {
+            // Night mode outranks density, so a light-theme folder wins over
+            // any density of the unqualified one.
+            "notnight" => {
+                light = 1;
+                density
+            }
             "anydpi" => 1000,
             "xxxhdpi" => 640,
             "xxhdpi" => 480,
@@ -799,7 +804,7 @@ fn rank(dir: &str, kind: &str) -> Option<Rank> {
             },
         };
     }
-    Some((density, version))
+    Some((light, density, version))
 }
 
 /// How many dp on the 108dp layer one device dp covers.
@@ -1046,6 +1051,7 @@ mod tests {
         assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-hdpi", "mipmap"));
         assert!(rank("drawable", "drawable") > rank("drawable-nodpi", "drawable"));
         assert_eq!(rank("drawable-night", "drawable"), None);
+        assert!(rank("drawable-notnight", "drawable") > rank("drawable-anydpi-v26", "drawable"));
         assert_eq!(rank("drawables", "drawable"), None);
         assert_eq!(rank("mipmap-anydpi-v26", "drawable"), None);
     }

@@ -31,6 +31,17 @@ pub(crate) fn read_node(root: Node, color: &ColorResolver) -> Result<VectorDrawa
             root.tag_name().name()
         )));
     }
+    // A style can set any attribute, such as a tint or a path's fill, so a
+    // drawable that uses one could draw differently from what is read here.
+    if let Some(styled) = root
+        .descendants()
+        .find(|node| node.is_element() && node.has_attribute("style"))
+    {
+        return Err(Error::InvalidInput(format!(
+            "<{}> sets a style, which preview cannot resolve",
+            styled.tag_name().name()
+        )));
+    }
     if root.has_attribute((ANDROID, "tint")) {
         return Err(Error::InvalidInput(
             "android:tint on <vector> is not supported by preview".to_owned(),
@@ -384,6 +395,11 @@ mod tests {
                 android:strokeWidth="2" android:trimPathEnd="0.5"/></vector>"##;
         let error = read(trimmed, &literal).unwrap_err().to_string();
         assert!(error.contains("trimPathEnd"), "{error}");
+        let styled = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path style="@style/Mark" android:pathData="M0,0H24V24Z"/></vector>"##;
+        let error = read(styled, &literal).unwrap_err().to_string();
+        assert!(error.contains("style"), "{error}");
     }
 
     #[test]

@@ -120,9 +120,10 @@ fn reads_a_studio_icon_with_an_inset_bitmap_and_a_color_reference() {
         br#"<resources><color name="brand">#000000</color>
             <color name="ic_launcher_background">@color/brand</color></resources>"#,
     );
+    // An <item type="color"> declares a color as <color> does.
     write(
         "values-v31/colors.xml",
-        br#"<resources><color name="brand">#FF6D00</color></resources>"#,
+        br#"<resources><item type="color" name="brand">#FF6D00</item></resources>"#,
     );
     write(
         "values-night-v31/colors.xml",

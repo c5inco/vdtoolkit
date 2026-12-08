@@ -26,6 +26,12 @@
   on the icon's canvas. They are the bounds of the painted shapes before any
   clip or mask, so they can be larger than what shows; `--fit-to content`
   measures what shows instead.
+- `safe_zone` is present, in `inspect` and `check` JSON, for
+  `--as adaptive-foreground` (which also covers a monochrome layer) when
+  anything is painted: `reach` and `margin` in dp, and for SVG art `max_fit`
+  and the heuristic `recommended_fit`, aimed at `recommended_reach`. It is
+  measured after the placement, so under `--fit-to content` the fits are
+  content fits. `vdt guide adaptive` explains them.
 - A raster layer image instead has `"image": "png"`, `"webp"`, or `"jpg"` and
   `"compatibility": "not_applicable"`. `metrics.width` and `metrics.height`
   are its pixels.

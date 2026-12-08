@@ -54,8 +54,9 @@ tree, and a file that fails is named on stderr while the rest still convert.
    and warning a `suggestion`. `vdt guide diagnostics` explains the report
    fields and exit codes; `vdt explain <code>` explains one code in depth.
 
-3. **Fix.** Option changes, such as the `--fit` a `VDT019` suggestion names,
-   are yours to make. Changes to the artwork change how it looks: say what you
+3. **Fix.** Option changes, such as the `--fit` an adaptive foreground's
+   `safe_zone` recommends (also named in a `VDT019` suggestion), are yours to
+   make. Changes to the artwork change how it looks: say what you
    would change and why, and get the user's agreement before editing the SVG.
    Never make an error go away by deleting content silently, and never
    hand-edit the generated XML.

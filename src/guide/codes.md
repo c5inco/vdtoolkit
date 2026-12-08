@@ -166,11 +166,21 @@ circle 72dp across, so distance from the centre decides what is clipped:
 - info past 33dp: outside the 66dp circle Android asks key content to stay in;
   a circle shows it but other mask shapes may not.
 
-For SVG art, the suggestion names the largest `--fit` that brings the content
-inside. Pass it, inspect again, and generate with it. Art drawn into the
-corners of its box needs a much smaller fit than 66 (about 47), round art less
-so. For a raster foreground, vdt cannot rescale it: the artwork has to be
-redrawn smaller on the same canvas.
+Both limits allow half a dp for antialiased edges.
+
+For SVG art, the suggestion names up to two fits, measured by rendering the
+layer: the largest whole-dp `--fit` with no `VDT019` (it passes and one dp
+more does not, or it is 108), and a smaller recommended fit that keeps the
+content within 30dp of the centre. The recommendation is a heuristic for
+comfortable room, not an Android rule. It is left out when even `--fit 1`
+reaches past 30dp, and the suggestion says so when no fit of 1dp or more
+passes; neither happens with the command-line fits. Pass a
+named fit, inspect again, and generate with it. Art drawn into the corners of
+its box needs a much smaller fit than 66 (at most about 47), round art less
+so. `vdt inspect --as adaptive-foreground` reports the same numbers as
+`safe_zone` (in text and JSON; `check` in JSON) even when there is no
+finding. For a raster foreground, vdt cannot rescale it: the artwork has to
+be redrawn smaller on the same canvas.
 
 ## VDT020: background gap
 

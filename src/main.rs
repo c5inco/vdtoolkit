@@ -7,7 +7,7 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use vdtoolkit::{
     Analysis, AnalysisReport, Asset, Bounds, Compatibility, Diagnostic, DiagnosticCode, Error, Fit,
-    FitMode, FitTo, IconKind, ImageFormat, Metrics, MetricsReport, Result, Severity,
+    FitMode, FitTo, IconKind, ImageFormat, Metrics, MetricsReport, Result, SafeZone, Severity,
 };
 use walkdir::WalkDir;
 
@@ -203,6 +203,8 @@ struct AdaptiveArgs {
     /// Size in dp of the centered square that the foreground and monochrome
     /// artwork is scaled to fit. 108 fills the layer. Android recommends 48 to
     /// 66 for a logo; 66 is the safe zone that no launcher mask hides.
+    /// `inspect --as adaptive-foreground` reports the largest fit that stays
+    /// inside and a recommended one.
     #[arg(long)]
     fit: Option<f32>,
     /// What --fit scales into its square and centers on the layer, for the
@@ -371,6 +373,8 @@ struct FileAnalysis<'a> {
     metrics: ReportMetrics<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<ImageFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    safe_zone: Option<SafeZone>,
 }
 
 impl<'a> FileAnalysis<'a> {
@@ -394,6 +398,7 @@ impl<'a> FileAnalysis<'a> {
                 ReportMetrics::Vector(analysis.metrics_report())
             },
             image: analysis.image,
+            safe_zone: analysis.safe_zone,
         }
     }
 }
@@ -1720,6 +1725,9 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, allow_approximate: bool
             ),
             None => println!("Content bounds: none"),
         }
+        if let Some(zone) = analysis.safe_zone {
+            print_safe_zone(zone);
+        }
         if !raster {
             println!(
                 "Estimated XML size: {} bytes",
@@ -1737,6 +1745,27 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, allow_approximate: bool
             Some(api) => println!("Minimum API for exact rendering: {api}"),
             None => println!("Minimum API for exact rendering: n/a"),
         }
+    }
+}
+
+/// How far an adaptive foreground's content reaches, and the fits that keep
+/// it inside the safe circle.
+fn print_safe_zone(zone: SafeZone) {
+    let safe = vdtoolkit::ADAPTIVE_ICON_SAFE_RADIUS;
+    println!(
+        "Safe zone: content reaches {:.1}dp from the centre, {:.1}dp {} the {safe}dp safe radius",
+        zone.reach,
+        zone.margin.abs(),
+        if zone.margin < 0.0 { "past" } else { "inside" }
+    );
+    match (zone.max_fit, zone.recommended_fit) {
+        (Some(max), Some(recommended)) => println!(
+            "Fit: --fit {} is the largest without VDT019; --fit {} is recommended \
+             (a heuristic: content within {}dp of the centre)",
+            max, recommended, zone.recommended_reach
+        ),
+        (Some(max), None) => println!("Fit: --fit {max} is the largest without VDT019"),
+        (None, _) => {}
     }
 }
 

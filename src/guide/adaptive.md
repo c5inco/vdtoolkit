@@ -39,16 +39,43 @@ before anything is written, so a failure leaves `res/` untouched.
 scaled to, centered on the 108dp layer.
 
 - Keep the default 108 only when the SVG was drawn on the full 108dp adaptive
-  layer with its padding built in.
-- Otherwise start at 66 and let `VDT019` correct you. 66 is not always safe:
-  a launcher mask is a *circle* 72dp across, so what matters is how far the
-  painted pixels reach from the centre. A round mark can fill 66. A mark drawn
-  into the corners of its box needs about 47, because the corners of a 66dp
-  box sit 46.7dp from the centre and the mask shows only 36dp.
+  layer with its padding built in. Inspect it anyway: `safe_zone` says
+  whether that padding is enough.
+- Otherwise inspect at 66 and read `safe_zone` in the JSON (`Safe zone:` and
+  `Fit:` in text). A launcher mask is a *circle* 72dp across, so what matters
+  is how far the painted pixels reach from the centre, not the box:
+  - `reach` is how far the furthest painted pixel sits from the centre, in
+    dp, and `margin` is 33 minus that: how far inside the safe circle the art
+    is, negative when it is past it.
+  - `max_fit` is the largest whole-dp `--fit` with no `VDT019`, measured by
+    rendering the layer: it passes and one dp more does not (or it is 108).
+    It is a ceiling, not a target.
+  - `recommended_fit` is the largest fit that keeps the art within
+    `recommended_reach`, 30dp. That is a heuristic, not an Android rule: it
+    leaves 3dp of the safe circle free so the art does not crowd any mask
+    shape. Generate with it unless the user wants the mark bigger. Both fits
+    are measured; for another fit, inspect again at that fit.
+- Shape decides the numbers. A round mark filling its box can take
+  `--fit 66` (recommended about 59). A mark drawn into the corners of its box
+  tops out at about 47, because the corners of a 66dp box sit 46.7dp from the
+  centre (recommended about 42).
 - `VDT019` is a warning past 36dp (clipped by a circular mask) and a note past
-  33dp (outside the radius Android asks key content to stay inside). Its
-  suggestion names the fit that works. Pass that fit, inspect again, and
-  generate with it.
+  33dp (outside the radius Android asks key content to stay inside), with half
+  a dp of tolerance for antialiased edges, so `margin` can be slightly
+  negative without a finding. Its suggestion names `max_fit` and
+  `recommended_fit` when they exist. Pass one, inspect again, and generate
+  with it.
+- `adaptive` applies one `--fit` to the foreground and the monochrome layer.
+  When they are different SVGs, inspect both, take the smaller recommended
+  fit, and inspect both again at it before generating.
+- `safe_zone` is omitted when nothing is painted. A raster foreground
+  reports `reach`, `margin` and `recommended_reach` but no fits: vdt never
+  rescales it. Redraw the art until there is no `VDT019` (`reach` below
+  about 33.5), and aim for `recommended_reach` for the same comfortable room.
+- For SVG art, `recommended_fit` is missing when even `--fit 1` reaches past
+  30dp, and both are missing when not even `--fit 1` passes. With the
+  `adaptive` and `inspect` fits, paint past the viewBox is hidden, so neither
+  happens.
 
 ## Off-centre art: `--fit-to content`
 

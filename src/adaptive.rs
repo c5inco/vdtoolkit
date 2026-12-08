@@ -37,6 +37,158 @@ pub(crate) const PAINTED_ALPHA: u8 = 8;
 /// and a fraction of a dp is not the clipping these findings are about.
 const REACH_TOLERANCE: f32 = 0.5;
 
+/// The furthest painted content may reach from the centre without a `VDT019`
+/// finding, in dp.
+const SAFE_REACH: f32 = ADAPTIVE_ICON_SAFE_RADIUS + REACH_TOLERANCE;
+
+/// Radius in dp that the recommended fit aims painted content at.
+///
+/// This is a heuristic, not an Android rule: it leaves 3dp of the safe circle
+/// free, so the artwork does not crowd the edge of any mask shape, and puts a
+/// round mark at 60dp across, inside the 48–66dp Android suggests for a logo.
+pub const ADAPTIVE_ICON_RECOMMENDED_REACH: f32 = 30.0;
+
+/// Where painted content sits relative to the circle Android asks key content
+/// of an adaptive foreground or monochrome layer to stay inside.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct SafeZone {
+    /// How far the furthest painted pixel reaches from the layer's centre, in
+    /// dp, to a tenth.
+    pub reach: f32,
+    /// [`ADAPTIVE_ICON_SAFE_RADIUS`] minus [`SafeZone::reach`], in dp:
+    /// positive when the content is inside the safe circle, negative when it
+    /// reaches past it.
+    pub margin: f32,
+    /// The largest whole-dp `--fit` at which the content reaches no further
+    /// than `VDT019` allows: rendering the layer shows it passes and one dp
+    /// more does not, or it is 108, the full layer. `None` for a raster layer, which vdt cannot rescale, and
+    /// when not even `--fit 1` passes, which only a [`FitTo::Region`] fit
+    /// away from the content can cause.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_fit: Option<f32>,
+    /// The largest whole-dp `--fit` at which the content reaches no further
+    /// than [`SafeZone::recommended_reach`]. A heuristic for a comfortable
+    /// size, never larger than [`SafeZone::max_fit`]. `None` when
+    /// [`SafeZone::max_fit`] is, or when not even `--fit 1` keeps the content
+    /// that close.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_fit: Option<f32>,
+    /// The radius in dp the recommendation aims at,
+    /// [`ADAPTIVE_ICON_RECOMMENDED_REACH`].
+    pub recommended_reach: f32,
+}
+
+impl SafeZone {
+    /// The reach and margin of content reaching `reach` dp from the centre,
+    /// with no fit advice.
+    pub(crate) fn measured(reach: f32) -> Self {
+        // Margin is taken from the rounded reach so the two always add up to
+        // the safe radius, and `+ 0.0` turns a rounded -0.0 into 0.0.
+        let tenth = |value: f32| (value * 10.0).round() / 10.0 + 0.0;
+        let reach = tenth(reach);
+        Self {
+            reach,
+            margin: tenth(ADAPTIVE_ICON_SAFE_RADIUS - reach),
+            max_fit: None,
+            recommended_fit: None,
+            recommended_reach: ADAPTIVE_ICON_RECOMMENDED_REACH,
+        }
+    }
+
+    /// Reach, margin, and fit advice for content reaching `reach` dp on a
+    /// layer `fit_square` has already placed at `fit` dp.
+    pub(crate) fn of_fitted(fitted: &VectorDrawable, fit: f32, reach: f32) -> Self {
+        let max_fit = largest_fit(fitted, fit, reach, SAFE_REACH);
+        let recommended_fit = largest_fit(fitted, fit, reach, ADAPTIVE_ICON_RECOMMENDED_REACH);
+        Self {
+            max_fit,
+            recommended_fit: max_fit.and_then(|max| recommended_fit.map(|fit| fit.min(max))),
+            ..Self::measured(reach)
+        }
+    }
+}
+
+/// How far painted content of a 108dp layer reaches from its centre, in dp,
+/// or `None` when nothing is painted.
+///
+/// The layer is rendered and measured pixel by pixel, because a launcher mask
+/// is a circle and a bounding box cannot answer a question about distance
+/// from the centre: the corners of a box are further out than the artwork
+/// inside it.
+pub(crate) fn painted_reach(drawable: &VectorDrawable) -> Option<f32> {
+    let size = crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS;
+    let pixmap = crate::render::render(drawable, size, size)?;
+    pixmap
+        .pixels()
+        .iter()
+        .enumerate()
+        .filter(|(_, pixel)| pixel.alpha() > PAINTED_ALPHA)
+        .map(|(index, _)| {
+            let index = index as u32;
+            reach_dp(index % size, index / size, size, size)
+        })
+        .reduce(f32::max)
+}
+
+/// The largest whole-dp fit, up to the full layer, at which the content of a
+/// layer placed at `fit` dp, now reaching `reach` dp, reaches no further than
+/// `limit` dp, or `None` when not even a fit of 1dp does.
+///
+/// Reach grows almost in proportion to the fit, so the proportional estimate
+/// is right or off by one; each candidate is rendered and measured so the
+/// answer agrees with the check that reports `VDT019`. The answer passes and
+/// one dp more fails. Rasterizing can make reach jump by a pixel between
+/// fits, for faint sub-pixel detail, so a larger fit past that failure is not
+/// ruled out; searching every fit to rule it out would cost a render each.
+fn largest_fit(fitted: &VectorDrawable, fit: f32, reach: f32, limit: f32) -> Option<f32> {
+    let reach_at = |size: f32| {
+        let mut drawable = fitted.clone();
+        // The layer already fills the canvas, so fitting it into a smaller or
+        // larger square rescales it about the centre.
+        fit_square(
+            &mut drawable,
+            ADAPTIVE_ICON_SIZE,
+            Fit::contain(ADAPTIVE_ICON_SIZE * size / fit),
+        );
+        painted_reach(&drawable)
+    };
+    let passes = |reach: Option<f32>| reach.is_none_or(|reach| reach <= limit);
+    let estimate = |size: f32, reach: f32| {
+        (size * limit / reach.max(f32::EPSILON))
+            .floor()
+            .clamp(1.0, ADAPTIVE_ICON_SIZE)
+    };
+    let mut size = estimate(fit, reach);
+    // Estimate once more from a measurement at the first estimate: reach
+    // measured at a tiny fit, or where the canvas clipped the art, scales
+    // badly, and stepping a dp at a time from there would take many renders.
+    let mut measured = reach_at(size);
+    if let Some(reach) = measured {
+        let refined = estimate(size, reach);
+        if refined != size {
+            size = refined;
+            measured = reach_at(size);
+        }
+    }
+    if passes(measured) {
+        while size < ADAPTIVE_ICON_SIZE && passes(reach_at(size + 1.0)) {
+            size += 1.0;
+        }
+    } else {
+        loop {
+            if size <= 1.0 {
+                return None;
+            }
+            size -= 1.0;
+            if passes(reach_at(size)) {
+                break;
+            }
+        }
+    }
+    Some(size)
+}
+
 /// How far a pixel of a `width` × `height` raster of the whole layer sits from
 /// the layer's centre, in dp.
 ///
@@ -68,7 +220,7 @@ pub(crate) fn safe_zone_finding(reach: f32, subject: &str, remedy: String) -> Op
                 crate::xml::number(ADAPTIVE_ICON_MASK_RADIUS)
             ),
         )
-    } else if reach > ADAPTIVE_ICON_SAFE_RADIUS + REACH_TOLERANCE {
+    } else if reach > SAFE_REACH {
         (
             Severity::Info,
             format!(
@@ -88,12 +240,6 @@ pub(crate) fn safe_zone_finding(reach: f32, subject: &str, remedy: String) -> Op
         location: None,
         suggestion: Some(remedy),
     })
-}
-
-/// The fit that would bring artwork now reaching `reach` dp inside the safe
-/// circle, rounded down to a whole dp.
-pub(crate) fn fit_for_reach(fit: f32, reach: f32) -> f32 {
-    (fit * ADAPTIVE_ICON_SAFE_RADIUS / reach).floor().max(1.0)
 }
 
 /// Edge length in dp of a legacy launcher icon for devices below API 26.
@@ -939,5 +1085,20 @@ mod tests {
         };
         assert!(rect_of(&shape([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)])).is_some());
         assert!(rect_of(&shape([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (10.0, 0.0)])).is_none());
+    }
+
+    #[test]
+    fn margin_agrees_with_rounded_reach_and_is_never_negative_zero() {
+        // Rounded separately, 23.65 gives reach 23.7 and margin 9.4, which
+        // add up to 33.1.
+        for reach in [23.65, 33.04, 32.96, 46.55] {
+            let zone = SafeZone::measured(reach);
+            assert!((zone.reach + zone.margin - 33.0).abs() < 1e-4, "{zone:?}");
+        }
+        let edge = SafeZone::measured(33.04);
+        assert!(
+            edge.margin == 0.0 && edge.margin.is_sign_positive(),
+            "{edge:?}"
+        );
     }
 }

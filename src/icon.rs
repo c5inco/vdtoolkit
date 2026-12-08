@@ -68,11 +68,14 @@ impl Asset {
     /// [`Asset::to_notification_icon`] does, and the flattening is reported
     /// as a `VDT021` note. Artwork that paints almost the whole canvas
     /// gets a `VDT017` warning, and artwork with nothing painted a
-    /// `VDT018` warning. An adaptive foreground whose content leaves the
-    /// 66dp safe zone gets `VDT019`, one whose content a viewBox fit leaves
-    /// off the layer's center gets a `VDT028` note, an adaptive background
-    /// that does not paint every pixel of the layer gets `VDT020`, and an
-    /// adaptive
+    /// `VDT018` warning. An adaptive foreground with painted content gets
+    /// [`Analysis::safe_zone`](crate::Analysis::safe_zone): how far it
+    /// reaches, the largest fit without `VDT019`, and a heuristic recommended
+    /// fit. One whose content leaves the 66dp safe zone also gets `VDT019`,
+    /// whose suggestion names both fits, and one whose content a viewBox fit
+    /// leaves off the layer's center gets a `VDT028` note. An adaptive
+    /// background that does not paint every pixel of the layer gets `VDT020`,
+    /// and an adaptive
     /// background that [`FitMode::Cover`] scaled past the edges of the layer
     /// gets `VDT023` naming how much the layer cropped. None of these change
     /// the compatibility or the minimum API, but the fit can: it clips paint
@@ -137,13 +140,30 @@ impl Asset {
                     self.analysis.diagnostics.extend(self.off_center_finding());
                 }
                 if let Some(reach) = self.painted_reach() {
-                    let remedy = format!(
-                        "Scale the artwork into the circle with --fit {} or smaller.",
-                        crate::xml::number(adaptive::fit_for_reach(fit.size, reach))
-                    );
+                    let zone = adaptive::SafeZone::of_fitted(&self.drawable, fit.size, reach);
+                    let remedy = match (zone.max_fit, zone.recommended_fit) {
+                        (Some(max), Some(recommended)) => format!(
+                            "Scale the artwork into the circle with --fit {} or smaller; --fit {} \
+                             leaves it comfortable room (a heuristic: content within {}dp of the \
+                             centre).",
+                            crate::xml::number(max),
+                            crate::xml::number(recommended),
+                            crate::xml::number(zone.recommended_reach)
+                        ),
+                        (Some(max), None) => format!(
+                            "Scale the artwork into the circle with --fit {} or smaller.",
+                            crate::xml::number(max)
+                        ),
+                        (None, _) => {
+                            "No --fit of 1dp or more brings the content inside the circle; \
+                              center the fit region on the content."
+                                .to_owned()
+                        }
+                    };
                     self.analysis
                         .diagnostics
                         .extend(adaptive::safe_zone_finding(reach, "content", remedy));
+                    self.analysis.safe_zone = Some(zone);
                 }
             }
             IconKind::AdaptiveBackground => {

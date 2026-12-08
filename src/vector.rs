@@ -595,6 +595,13 @@ impl Lowering<'_> {
                             self.diagnostics,
                         )
                         .map(|(paint, alpha, group_transform)| {
+                            if group_transform.is_some() {
+                                require_normalization(
+                                    self.compatibility,
+                                    self.diagnostics,
+                                    "elliptical radial gradient",
+                                );
+                            }
                             (
                                 paint,
                                 fill.opacity().get() * inherited_alpha * alpha,
@@ -1553,8 +1560,9 @@ fn lower_radial_gradient(
         ));
     }
 
-    // Elliptical radial gradient: decompose into group scale, rotation, and pivot.
-    require_normalization(compatibility, diagnostics, "elliptical radial gradient");
+    // Elliptical radial gradient: decompose into group scale, rotation, and
+    // pivot. Only a fill can hold the group, so the caller that accepts it
+    // records the normalization.
 
     let center = mapped(transform, Point::from_xy(gradient.cx(), gradient.cy()));
     let sx = transform.sx;

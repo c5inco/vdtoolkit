@@ -104,8 +104,10 @@ file converts.
 Only `--strict` rejects it, so text output shows it only when it is why
 `--strict` rejects the file, and there it says what to rewrite. JSON output
 always includes it. Do not pass `--strict` unless asked. To pass `--strict`,
-rewrite the listed constructs as plain paths in the design tool, for example
-by flattening shapes and transforms on export.
+flatten the listed elements and attributes into plain paths with inline
+paint in the design tool, for example with its flatten or outline export
+options. For a size taken from the viewBox, set `width` and `height` on the
+root `<svg>` instead.
 
 ## VDT012: unsupported stroke transform
 

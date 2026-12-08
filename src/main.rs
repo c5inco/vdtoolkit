@@ -691,11 +691,21 @@ fn stem_of(output: Option<&PathBuf>, input: &Path) -> String {
 /// approximately.
 fn rejected_by_strict(analysis: &Analysis) -> Error {
     if analysis.compatibility == Compatibility::Approximate {
-        return Error::InvalidInput(
-            "converts only approximately and was rejected by --strict; \
-             `vdt inspect --allow-approximate` lists what would change"
-                .to_owned(),
-        );
+        // The only approximation is a warning that says what this target
+        // would change, so name it rather than send the user to `inspect`,
+        // which describes the drawable target.
+        let approximated = analysis
+            .diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.code == DiagnosticCode::UnsupportedGradient
+                    && matches!(diagnostic.severity, Severity::Warning)
+            })
+            .map(|diagnostic| format!(" ({})", diagnostic.message))
+            .unwrap_or_default();
+        return Error::InvalidInput(format!(
+            "converts only approximately and was rejected by --strict{approximated}"
+        ));
     }
     let rewritten = analysis
         .diagnostics

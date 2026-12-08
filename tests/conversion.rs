@@ -4958,9 +4958,30 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
     let (code, _, stderr) = run(&["convert", "--strict", "--allow-approximate"]);
     assert_eq!(code, Some(1));
     assert!(
-        stderr.contains("converts only approximately and was rejected by --strict"),
+        stderr.contains(
+            "converts only approximately and was rejected by --strict (radial gradient focal point"
+        ),
         "{stderr}"
     );
+
+    // A stroke cannot hold an elliptical radial gradient, so VDT011 does not
+    // claim it was rewritten.
+    fs::write(
+        &input,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs><radialGradient id="g" gradientTransform="scale(1 0.5)">
+<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
+<path d="M2 2h20v20H2z" fill="none" stroke="url(#g)" stroke-width="2"/>
+</svg>"##,
+    )
+    .unwrap();
+    let (code, stdout, _) = run(&["inspect", "--format", "json"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        stdout.contains("elliptical radial gradients on strokes"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("VDT011"), "{stdout}");
 }
 
 #[test]

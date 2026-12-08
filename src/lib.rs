@@ -393,7 +393,7 @@ impl Asset {
     ///
     /// The result needs API 24 when a layer uses gradients, even-odd fills, or
     /// clip paths of its own, including the clip a fit gives a foreground
-    /// whose paint reaches past its viewBox, unless the background is one
+    /// whose paint reaches past its viewport, unless the background is one
     /// solid color. [`Asset::to_webp`] renders a lossless fallback for
     /// earlier devices.
     pub fn legacy_launcher_icon(background: &Asset, foreground: &Asset) -> Asset {
@@ -402,15 +402,23 @@ impl Asset {
             adaptive::legacy_icon(&background.drawable, &foreground.drawable),
             &[background, foreground],
         );
-        // A foreground's fit clip merged into the keyline is one clip fewer,
-        // with geometry of its own.
-        if !matches!(
-            asset.drawable.children.first(),
-            Some(vector::VectorNode::ClipPath(_))
-        ) {
+        // A foreground's fit clip folded into the keyline is one clip fewer:
+        // the fit's 5 commands and the keyline's 6 become the folded clip's,
+        // and the background's 5-command rectangle becomes a 6-command circle.
+        if let [
+            vector::VectorNode::Path(_),
+            vector::VectorNode::ClipPath(folded),
+            ..,
+        ] = &asset.drawable.children[..]
+        {
             let metrics = &mut asset.analysis.metrics;
             metrics.clip_paths -= 1;
-            metrics.path_commands = kotlin::commands(&asset.drawable.children);
+            metrics.path_commands = metrics.path_commands + 1 - 11
+                + folded
+                    .shapes
+                    .iter()
+                    .map(|shape| shape.data.0.len())
+                    .sum::<usize>();
         }
         if let Some(bounds) = &mut asset.analysis.metrics.content_bounds {
             let map = |value: f32| (value * scale + offset).clamp(0.0, adaptive::LEGACY_ICON_SIZE);

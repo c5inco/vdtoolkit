@@ -232,8 +232,8 @@ pub(crate) fn fit_square(drawable: &mut VectorDrawable, canvas: f32, fit: Fit) -
     drawable.height_dp = canvas;
     drawable.viewport_width = canvas;
     drawable.viewport_height = canvas;
-    // A browser clips an SVG at its viewBox, and Android clips a drawable at
-    // its viewport, so paint past the viewBox never shows until the fit puts
+    // A browser clips an SVG at its viewport, and Android clips a drawable
+    // at its viewport, so paint past it never shows until the fit puts
     // the viewport inside a larger canvas. Clip it there, so the layer shows
     // what the SVG shows, but only when something does paint outside: the
     // clip is one more `<clip-path>`, which can raise the minimum API.
@@ -475,6 +475,8 @@ pub(crate) fn legacy_icon(
         && clip.op == ClipOp::Intersect
         && let [shape] = &clip.shapes[..]
         && let Some(rect) = rect_of(&shape.data)
+        && (rect.left..=rect.right).contains(&center)
+        && (rect.top..=rect.bottom).contains(&center)
         && !contains_clip(rest)
     {
         plate.path_data = keyline;
@@ -520,24 +522,20 @@ fn rect_of(data: &PathData) -> Option<Bounds> {
     else {
         return None;
     };
-    let corners = [(x0, y0), (x1, y1), (x2, y2), (x3, y3)];
-    // Each side runs along one axis, so the four corners are a rectangle.
-    let axis_aligned = (0..4).all(|i| {
-        let ((ax, ay), (bx, by)) = (corners[i], corners[(i + 1) % 4]);
-        ax == bx || ay == by
-    });
-    let xs = corners.map(|corner| corner.0);
-    let ys = corners.map(|corner| corner.1);
+    // The sides alternate between horizontal and vertical, so the four
+    // corners are a rectangle, not a shape that doubles back on itself.
+    let rectangle = (y0 == y1 && x1 == x2 && y2 == y3 && x3 == x0)
+        || (x0 == x1 && y1 == y2 && x2 == x3 && y3 == y0);
     let bounds = Bounds {
-        left: xs.into_iter().fold(f32::INFINITY, f32::min),
-        top: ys.into_iter().fold(f32::INFINITY, f32::min),
-        right: xs.into_iter().fold(f32::NEG_INFINITY, f32::max),
-        bottom: ys.into_iter().fold(f32::NEG_INFINITY, f32::max),
+        left: x0.min(x2),
+        top: y0.min(y2),
+        right: x0.max(x2),
+        bottom: y0.max(y2),
     };
-    (axis_aligned && bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
+    (rectangle && bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
 }
 
-/// The circle at (`cx`, `cy`) cut to `rect`, which holds its centre: arcs
+/// The circle at (`cx`, `cy`) cut to `rect`, which must hold its centre: arcs
 /// of the circle inside the rectangle, joined by the rectangle's sides.
 fn circle_in_rect(cx: f32, cy: f32, r: f32, rect: Bounds) -> PathData {
     use std::f32::consts::{FRAC_PI_2, TAU};
@@ -631,21 +629,8 @@ fn circle_in_rect(cx: f32, cy: f32, r: f32, rect: Bounds) -> PathData {
                 ));
             }
         } else {
-            // Along the rectangle, through any corner of it between the two.
-            for corner in [
-                (rect.left, rect.top),
-                (rect.right, rect.top),
-                (rect.right, rect.bottom),
-                (rect.left, rect.bottom),
-            ] {
-                let mut angle = (corner.1 - cy).atan2(corner.0 - cx);
-                if angle < start {
-                    angle += TAU;
-                }
-                if angle > start && angle < end && (corner.0 - cx).hypot(corner.1 - cy) > r {
-                    commands.push(PathCommand::Line(corner.0, corner.1));
-                }
-            }
+            // Along a side of the rectangle. A corner of it on the way would
+            // be inside the circle, so it is one of the region's corners.
             let (x, y) = point(end);
             commands.push(PathCommand::Line(x, y));
         }
@@ -660,4 +645,102 @@ fn contains_clip(nodes: &[VectorNode]) -> bool {
         VectorNode::ClipPath(_) => true,
         VectorNode::Path(_) => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folded_legacy_icon_draws_what_two_clips_draw() {
+        // Over a solid background the legacy icon folds a fitted
+        // foreground's clip into the keyline circle. It must draw what the
+        // keyline clip and the foreground's own clip draw together, wherever
+        // the rectangle falls: inside the circle, across it, or around it.
+        let (scale, offset) = legacy_mapping();
+        let center = LEGACY_ICON_SIZE / 2.0;
+        let background = solid_layer(Color(0, 0, 255), 1.0);
+        for (width, height, fit) in [
+            (24.0, 24.0, 40.0),
+            (24.0, 24.0, 52.0),
+            (24.0, 24.0, 66.0),
+            (48.0, 24.0, 66.0),
+            (24.0, 24.0, 90.0),
+        ] {
+            // A red plate past every edge of the viewBox, so the fit clips it.
+            let VectorNode::Path(mut plate) = solid_layer(Color(255, 0, 0), 1.0).children.remove(0)
+            else {
+                unreachable!("a solid layer is one path");
+            };
+            plate.path_data = PathData(vec![
+                PathCommand::Move(-6.0, -6.0),
+                PathCommand::Line(width + 6.0, -6.0),
+                PathCommand::Line(width + 6.0, height + 6.0),
+                PathCommand::Line(-6.0, height + 6.0),
+                PathCommand::Close,
+            ]);
+            let mut foreground = VectorDrawable {
+                width_dp: width,
+                height_dp: height,
+                viewport_width: width,
+                viewport_height: height,
+                children: vec![VectorNode::Path(plate)],
+            };
+            assert!(fit_square(
+                &mut foreground,
+                ADAPTIVE_ICON_SIZE,
+                Fit::contain(fit)
+            ));
+            let folded = legacy_icon(&background, &foreground);
+            assert!(!matches!(folded.children[0], VectorNode::ClipPath(_)));
+            assert_eq!(folded.minimum_api(), 21);
+
+            let mut back = background.children.clone();
+            transform_nodes(&mut back, scale, offset, offset);
+            let mut front = foreground.children.clone();
+            transform_nodes(&mut front, scale, offset, offset);
+            let mut children = vec![VectorNode::ClipPath(VectorClip::intersect(circle(
+                center,
+                center,
+                LEGACY_ICON_KEYLINE / 2.0,
+            )))];
+            children.extend(back);
+            children.push(VectorNode::Group(VectorGroup::new(front)));
+            let unfolded = VectorDrawable {
+                children,
+                ..folded.clone()
+            };
+
+            let size = 480;
+            let a = crate::render::render(&folded, size, size).unwrap();
+            let b = crate::render::render(&unfolded, size, size).unwrap();
+            // Only antialiased edges may differ, and only by part of a pixel.
+            let worst = a
+                .pixels()
+                .iter()
+                .zip(b.pixels())
+                .flat_map(|(a, b)| {
+                    [
+                        a.red().abs_diff(b.red()),
+                        a.blue().abs_diff(b.blue()),
+                        a.alpha().abs_diff(b.alpha()),
+                    ]
+                })
+                .max()
+                .unwrap();
+            assert!(worst <= 64, "{width}×{height} at {fit}: {worst}");
+        }
+    }
+
+    #[test]
+    fn a_shape_that_doubles_back_is_not_a_rectangle() {
+        let shape = |points: [(f32, f32); 4]| {
+            let mut commands = vec![PathCommand::Move(points[0].0, points[0].1)];
+            commands.extend(points[1..].iter().map(|&(x, y)| PathCommand::Line(x, y)));
+            commands.push(PathCommand::Close);
+            PathData(commands)
+        };
+        assert!(rect_of(&shape([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)])).is_some());
+        assert!(rect_of(&shape([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (10.0, 0.0)])).is_none());
+    }
 }

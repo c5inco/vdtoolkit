@@ -2368,6 +2368,33 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
     assert_eq!(legacy.analysis.minimum_api, Some(21));
     assert_eq!(legacy.to_xml().matches("<clip-path").count(), 1);
     assert_eq!(legacy.analysis.metrics.clip_paths, 1);
+    let written = |xml: &str| {
+        xml.split("android:pathData=\"")
+            .skip(1)
+            .map(|rest| {
+                rest[..rest.find('"').unwrap()]
+                    .chars()
+                    .filter(char::is_ascii_alphabetic)
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(
+        legacy.analysis.metrics.path_commands,
+        written(&legacy.to_xml())
+    );
+    // Over a background of more than one color the keyline must clip both
+    // layers, so the foreground's clip is a second one, which needs API 24.
+    let mut striped = vdtoolkit::convert(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2">
+        <rect width="1" height="2" fill="#000"/><rect x="1" width="1" height="2" fill="#fff"/></svg>"##,
+    )
+    .unwrap();
+    striped
+        .fit_adaptive_layer(vdtoolkit::Fit::cover(108.0))
+        .unwrap();
+    let legacy = vdtoolkit::Asset::legacy_launcher_icon(&striped, &circle);
+    assert_eq!(legacy.analysis.minimum_api, Some(24));
     // A notification icon fitted inside its canvas keeps the clip too: at
     // 20dp the viewBox lands on 2..22dp, pixels 8..88 at 4px per dp.
     let mut notification = vdtoolkit::convert(
@@ -2459,6 +2486,17 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
             .iter()
             .any(|diagnostic| diagnostic.code.as_str() == "VDT004")
     );
+    // A notification icon fitted inside its canvas takes the same clip, and
+    // the same API.
+    let mut notification = vdtoolkit::convert(source.as_bytes()).unwrap();
+    notification
+        .to_icon(
+            vdtoolkit::IconKind::Notification,
+            vdtoolkit::Fit::contain(20.0),
+        )
+        .unwrap();
+    assert_eq!(notification.analysis.metrics.clip_paths, 2);
+    assert_eq!(notification.analysis.minimum_api, Some(24));
 }
 
 #[test]

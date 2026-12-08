@@ -4873,7 +4873,7 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
             String::from_utf8(output.stderr).unwrap(),
         )
     };
-    let listed = "rewritten without changing the drawing: <rect>, transform, <circle>, opacity";
+    let listed = "uses constructs vdt rewrites without changing the drawing: <rect>, transform, <circle>, opacity";
 
     // It converts, so the default text report leaves the note out.
     for command in ["inspect", "check"] {
@@ -5004,6 +5004,12 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
             ),
         )
         .unwrap();
+        let (code, stdout, _) = run(&["convert"]);
+        assert_eq!(code, Some(0), "{gradient}");
+        assert!(
+            stdout.contains(r##"android:fillColor="#0000FF""##) && !stdout.contains("gradient"),
+            "{gradient}: {stdout}"
+        );
         let (code, stdout, _) = run(&["check", "--strict"]);
         assert_eq!(code, Some(2), "{gradient}: {stdout}");
     }

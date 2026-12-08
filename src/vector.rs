@@ -1681,7 +1681,7 @@ fn similarity_scale(transform: Transform) -> Option<f32> {
 
 /// Lead-in of the `VDT011` message; the constructs rewritten follow it, joined
 /// by `NORMALIZED_SEPARATOR`.
-const NORMALIZED_PREFIX: &str = "rewritten without changing the drawing: ";
+const NORMALIZED_PREFIX: &str = "uses constructs vdt rewrites without changing the drawing: ";
 const NORMALIZED_SEPARATOR: &str = ", ";
 
 /// Record that `construct` is rewritten by safe normalization.

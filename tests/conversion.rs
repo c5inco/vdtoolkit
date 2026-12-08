@@ -2240,6 +2240,38 @@ fn measures_how_far_a_foreground_reaches_from_the_centre() {
 }
 
 #[test]
+fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
+    // A browser clips an SVG at its viewBox, so paint past it never shows;
+    // a fit that puts the viewBox inside a larger layer must not reveal it.
+    // The stroke's top sits at y=27, half a unit above the viewBox, and the
+    // round cap reaches x=29, one unit left of it.
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="30 27.5 50 50">
+        <circle cx="71" cy="33" r="4.5" stroke-width="3" stroke="#000" fill="none"/>
+        <path d="M31 60H50" stroke="#000" stroke-width="4" stroke-linecap="round"/>
+    </svg>"##;
+    let mut asset = vdtoolkit::convert(svg).unwrap();
+    asset
+        .to_icon(
+            vdtoolkit::IconKind::AdaptiveForeground,
+            vdtoolkit::Fit::contain(52.0),
+        )
+        .unwrap();
+    // At one pixel per dp the viewBox lands on 28..80dp of the 108dp layer.
+    let rgba = asset.render_rgba(108, 108).unwrap();
+    let painted: Vec<(usize, usize)> = (0..108 * 108)
+        .filter(|index| rgba[index * 4 + 3] > 8)
+        .map(|index| (index % 108, index / 108))
+        .collect();
+    let left = painted.iter().map(|&(x, _)| x).min().unwrap();
+    let top = painted.iter().map(|&(_, y)| y).min().unwrap();
+    assert_eq!((left, top), (28, 28));
+    // The reported bounds describe the same clipped paint, so the VDT019
+    // reach and anything placed by content bounds agree with the drawable.
+    let bounds = asset.analysis.metrics.content_bounds.unwrap();
+    assert_eq!((bounds.left, bounds.top), (28.0, 28.0));
+}
+
+#[test]
 fn detects_backgrounds_that_do_not_fill_the_layer() {
     let fitted = |svg: &str| {
         let mut asset = vdtoolkit::convert(svg.as_bytes()).unwrap();

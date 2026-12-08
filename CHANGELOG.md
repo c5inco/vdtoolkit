@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- A fitted adaptive layer or notification icon no longer shows paint that
+  reaches past the SVG's viewBox, such as a stroke or a round cap that crosses
+  its edge. A browser clips the SVG there, and `convert` and `compose` keep the
+  clip because Android and Compose clip at the viewport, but a fit that placed
+  the viewBox inside a larger canvas revealed that paint. When the layer would
+  show it, the fit now adds a `<clip-path>` of the placed viewBox, so the
+  drawable matches the SVG and `VDT019` measures what Android paints. Artwork
+  that stays inside its viewBox, or whose own clips already hide the overflow,
+  is written as before. The added clip is counted in `clip_paths` and
+  `path_commands`, and it needs API 24 when the artwork has a clip of its own.
+  `content_bounds` keep their meaning: painted bounds limited to the viewBox,
+  which is now also what the fitted drawable paints.
+
 ## [0.6.0] - 2026-11-11
 
 ### Added

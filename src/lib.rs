@@ -213,8 +213,10 @@ impl Asset {
     /// inside the area no launcher mask hides. Use [`Fit::cover`] for a
     /// background, which must paint every pixel: non-square artwork then fills
     /// the layer and the layer crops what overflows. Rendering is unchanged
-    /// apart from placement and that cropping, so the compatibility and
-    /// minimum API are preserved.
+    /// apart from placement and that cropping, so the compatibility is
+    /// preserved. Paint past the source viewport stays hidden, as it is in a
+    /// browser: when the layer would show it, the fit adds a clip to the
+    /// viewport, which needs API 24 if the artwork has clips of its own.
     pub fn fit_adaptive_layer(&mut self, fit: Fit) -> Result<()> {
         if !(fit.size > 0.0 && fit.size <= adaptive::ADAPTIVE_ICON_SIZE) {
             return Err(Error::InvalidInput(format!(
@@ -247,9 +249,41 @@ impl Asset {
         }
         let flattening =
             notification::whiten(&mut self.drawable, std::mem::take(&mut self.whitening));
+        // Flattening a gradient to solid white can lower the minimum API,
+        // which the fit measures again.
         self.fit_canvas(notification::NOTIFICATION_ICON_SIZE, fit);
-        // Flattening a gradient to solid white can lower the minimum API, and
-        // the fit never raises it.
+        Ok(flattening)
+    }
+
+    /// Scale the content uniformly into, or over, a centered `fit` dp square
+    /// on a `canvas` dp square, updating the metrics that placement changes.
+    fn fit_canvas(&mut self, canvas: f32, fit: Fit) {
+        let metrics = &self.analysis.metrics;
+        let (scale, dx, dy) =
+            fit.placement(metrics.viewport_width, metrics.viewport_height, canvas);
+        let clipped = adaptive::fit_square(&mut self.drawable, canvas, fit);
+        // The canvas replaces the source size, so a large-dimensions warning
+        // about the source no longer describes the output.
+        self.analysis.diagnostics.retain(|diagnostic| {
+            diagnostic.code.as_str() != DiagnosticCode::LargeDimensions.as_str()
+        });
+        let metrics = &mut self.analysis.metrics;
+        metrics.width = canvas;
+        metrics.height = canvas;
+        metrics.viewport_width = canvas;
+        metrics.viewport_height = canvas;
+        if clipped {
+            metrics.clip_paths += 1;
+            metrics.path_commands += 5;
+        }
+        if let Some(bounds) = &mut metrics.content_bounds {
+            bounds.left = bounds.left * scale + dx;
+            bounds.top = bounds.top * scale + dy;
+            bounds.right = bounds.right * scale + dx;
+            bounds.bottom = bounds.bottom * scale + dy;
+        }
+        // The fit clips paint past the source viewport once the canvas would
+        // show it, and that clip can raise the minimum API.
         self.analysis.minimum_api = self
             .analysis
             .minimum_api
@@ -261,32 +295,6 @@ impl Asset {
             self.analysis
                 .diagnostics
                 .extend(vector::api_level_note(&self.drawable));
-        }
-        Ok(flattening)
-    }
-
-    /// Scale the content uniformly into, or over, a centered `fit` dp square
-    /// on a `canvas` dp square, updating the metrics that placement changes.
-    fn fit_canvas(&mut self, canvas: f32, fit: Fit) {
-        let metrics = &self.analysis.metrics;
-        let (scale, dx, dy) =
-            fit.placement(metrics.viewport_width, metrics.viewport_height, canvas);
-        adaptive::fit_square(&mut self.drawable, canvas, fit);
-        // The canvas replaces the source size, so a large-dimensions warning
-        // about the source no longer describes the output.
-        self.analysis.diagnostics.retain(|diagnostic| {
-            diagnostic.code.as_str() != DiagnosticCode::LargeDimensions.as_str()
-        });
-        let metrics = &mut self.analysis.metrics;
-        metrics.width = canvas;
-        metrics.height = canvas;
-        metrics.viewport_width = canvas;
-        metrics.viewport_height = canvas;
-        if let Some(bounds) = &mut metrics.content_bounds {
-            bounds.left = bounds.left * scale + dx;
-            bounds.top = bounds.top * scale + dy;
-            bounds.right = bounds.right * scale + dx;
-            bounds.bottom = bounds.bottom * scale + dy;
         }
     }
 

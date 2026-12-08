@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use crate::analysis::{Diagnostic, DiagnosticCode, Severity};
+use crate::analysis::{Bounds, Diagnostic, DiagnosticCode, Severity};
 use crate::vector::{
     Color, FillRule, LineCap, LineJoin, Paint, PathCommand, PathData, VectorClip, VectorDrawable,
     VectorGroup, VectorNode, VectorPath,
@@ -216,14 +216,84 @@ impl Fit {
 ///
 /// Uniform scaling and translation are applied to geometry, stroke widths, and
 /// gradient coordinates, so rendering is unchanged apart from placement. Under
-/// [`FitMode::Cover`] the canvas also crops whatever overflows it.
-pub(crate) fn fit_square(drawable: &mut VectorDrawable, canvas: f32, fit: Fit) {
+/// [`FitMode::Cover`] the canvas also crops whatever overflows it, and paint
+/// past the source viewport stays clipped at it, as it was before the fit.
+/// Returns whether that took a clip path of its own.
+pub(crate) fn fit_square(drawable: &mut VectorDrawable, canvas: f32, fit: Fit) -> bool {
     let (scale, dx, dy) = fit.placement(drawable.viewport_width, drawable.viewport_height, canvas);
+    let viewport = Bounds {
+        left: dx.max(0.0),
+        top: dy.max(0.0),
+        right: (dx + drawable.viewport_width * scale).min(canvas),
+        bottom: (dy + drawable.viewport_height * scale).min(canvas),
+    };
     transform_nodes(&mut drawable.children, scale, dx, dy);
     drawable.width_dp = canvas;
     drawable.height_dp = canvas;
     drawable.viewport_width = canvas;
     drawable.viewport_height = canvas;
+    // A browser clips an SVG at its viewBox, and Android clips a drawable at
+    // its viewport, so paint past the viewBox never shows until the fit puts
+    // the viewport inside a larger canvas. Clip it there, so the layer shows
+    // what the SVG shows, but only when something does paint outside: the
+    // clip is one more `<clip-path>`, which can raise the minimum API.
+    if !paints_outside(drawable, viewport) {
+        return false;
+    }
+    let rect = PathData(vec![
+        PathCommand::Move(viewport.left, viewport.top),
+        PathCommand::Line(viewport.right, viewport.top),
+        PathCommand::Line(viewport.right, viewport.bottom),
+        PathCommand::Line(viewport.left, viewport.bottom),
+        PathCommand::Close,
+    ]);
+    let mut children = vec![VectorNode::ClipPath(VectorClip::intersect(rect))];
+    let nodes = std::mem::take(&mut drawable.children);
+    // The source's own root-level clips must stay scoped to its content.
+    if contains_clip(&nodes) {
+        children.push(VectorNode::Group(VectorGroup::new(nodes)));
+    } else {
+        children.extend(nodes);
+    }
+    drawable.children = children;
+    true
+}
+
+/// Whether a fitted drawable paints visibly outside `viewport`, the placed
+/// source viewport in canvas units.
+///
+/// The drawable is rendered rather than measured, so the source's own clips
+/// and masks count, and paint they already hide does not need a clip. A pixel
+/// within one pixel of the viewport's edge is the antialiased edge of art that
+/// touches it, not overflow.
+fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
+    let canvas = drawable.viewport_width;
+    if viewport.left <= 0.0
+        && viewport.top <= 0.0
+        && viewport.right >= canvas
+        && viewport.bottom >= drawable.viewport_height
+    {
+        return false;
+    }
+    let size = crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS;
+    let Some(pixmap) = crate::render::render(drawable, size, size) else {
+        return false;
+    };
+    let pixel = canvas / size as f32;
+    pixmap
+        .pixels()
+        .iter()
+        .enumerate()
+        .filter(|(_, color)| color.alpha() > PAINTED_ALPHA)
+        .any(|(index, _)| {
+            let index = index as u32;
+            let x = ((index % size) as f32 + 0.5) * pixel;
+            let y = ((index / size) as f32 + 0.5) * pixel;
+            x < viewport.left - pixel
+                || x > viewport.right + pixel
+                || y < viewport.top - pixel
+                || y > viewport.bottom + pixel
+        })
 }
 
 fn transform_nodes(nodes: &mut [VectorNode], scale: f32, dx: f32, dy: f32) {

@@ -167,6 +167,29 @@ fn fit_to_content_previews_what_adaptive_writes_with_one_shared_placement() {
         stderr.contains("--fit-to places vector artwork"),
         "{stderr}"
     );
+    // When the foreground fails, the monochrome is not placed on its own
+    // and reported against a placement a working run would not use.
+    fs::write(dir.join("broken.svg"), "<svg").unwrap();
+    let output = vdt(
+        &[
+            "preview",
+            "--foreground",
+            "broken.svg",
+            "--monochrome",
+            "mono.svg",
+            "--background-color",
+            "#000000",
+            "--fit-to",
+            "content",
+            "-o",
+            "x.png",
+        ],
+        dir,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("broken.svg"), "{stderr}");
+    assert!(!stderr.contains("mono.svg"), "{stderr}");
 }
 
 #[test]
@@ -256,6 +279,9 @@ fn draws_a_zero_width_stroke_as_a_hairline() {
             <background android:drawable="@android:color/white"/>
             <foreground android:drawable="@drawable/line"/></adaptive-icon>"##,
     );
+    // Editor backups beside the real files, which aapt skips.
+    write("mipmap-anydpi-v26/ic_launcher.xml~", "not xml");
+    write("drawable/line.xml~", "not xml");
     // No strokeWidth: Android's default of 0 draws a one-pixel line.
     write(
         "drawable/line.xml",

@@ -139,7 +139,8 @@ fn check_strokes(
                 transform.pre_concat(group.transform()),
                 even_viewport,
             )?,
-            VectorNode::Path(path) if path.stroke.is_some() => {
+            // A zero width is a one-pixel hairline whatever the transform.
+            VectorNode::Path(path) if path.stroke.is_some() && path.stroke_width != 0.0 => {
                 let x = transform.sx.hypot(transform.ky);
                 let y = transform.kx.hypot(transform.sy);
                 let skew = transform.sx * transform.kx + transform.ky * transform.sy;
@@ -519,6 +520,9 @@ mod tests {
         // the groups do, so a group that evens out the geometry of a wide
         // viewport still strokes thinner there than the renderer would.
         assert!(read(&vector(wide, r#"android:scaleX="2""#), &literal).is_err());
+        // A hairline is one pixel whatever the scale.
+        let hairline = vector(wide, "").replace(r#" android:strokeWidth="1""#, "");
+        assert!(read(&hairline, &literal).is_ok());
     }
 
     #[test]

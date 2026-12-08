@@ -604,7 +604,10 @@ impl Resources {
                 else {
                     continue;
                 };
-                if !extension.is_empty() && accept(extension) && path.is_file() {
+                // aapt skips editor backups and source-control files, so
+                // they are not resources.
+                let ignored = extension.ends_with('~') || extension.ends_with(".scc");
+                if !extension.is_empty() && !ignored && accept(extension) && path.is_file() {
                     candidates.push((rank, path));
                 }
             }

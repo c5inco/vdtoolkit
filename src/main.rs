@@ -1612,7 +1612,16 @@ fn preview_layers(args: &PreviewArgs) -> Result<Option<vdtoolkit::AdaptiveIcon>>
             .chain(&monochrome_svg)
             .filter_map(|(_, asset)| asset.as_ref()),
     );
+    // When either failed there is no shared placement to report findings
+    // against, so neither is placed, as `adaptive` stops at the failure.
+    let converted = foreground_svg
+        .iter()
+        .chain(&monochrome_svg)
+        .all(|(_, asset)| asset.is_some());
     let placed = |(path, asset): (&PathBuf, Option<Asset>)| {
+        if !converted {
+            return None;
+        }
         place_layer(path, asset?, layer_fit, IconKind::AdaptiveForeground)
             .map(|asset| PreviewLayer::vector(&asset))
     };

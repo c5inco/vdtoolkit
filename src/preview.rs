@@ -37,7 +37,7 @@ pub struct PreviewLayer {
 
 #[derive(Clone)]
 enum Source {
-    Vector(VectorDrawable),
+    Vector(VectorDrawable, render::ZeroWidth),
     Image(sk::Pixmap),
 }
 
@@ -45,7 +45,10 @@ impl PreviewLayer {
     /// A layer drawn from a converted drawable, such as one fitted with
     /// [`Asset::to_icon`] or [`Asset::solid_adaptive_layer`].
     pub fn vector(asset: &Asset) -> Self {
-        Self::from_source(Source::Vector(asset.drawable.clone()))
+        Self::from_source(Source::Vector(
+            asset.drawable.clone(),
+            render::ZeroWidth::Omitted,
+        ))
     }
 
     /// A layer drawn from a PNG, WebP, or JPEG, which Android stretches over
@@ -89,7 +92,7 @@ impl PreviewLayer {
         }
         let onto = transform.pre_translate(left, top);
         match &self.source {
-            Source::Vector(drawable) => {
+            Source::Vector(drawable, zero) => {
                 // Android draws a vector into a bitmap of its bounds, so
                 // whatever reaches past its viewport is cut off there rather
                 // than painted into an inset's margin.
@@ -102,6 +105,7 @@ impl PreviewLayer {
                         width / drawable.viewport_width,
                         height / drawable.viewport_height,
                     ),
+                    *zero,
                 );
                 let bounds = sk::PathBuilder::from_rect(
                     sk::Rect::from_xywh(0.0, 0.0, width, height).expect("checked non-empty"),
@@ -767,7 +771,14 @@ impl Resources {
                 let [left, top, right, bottom] = bounds;
                 let aspect = (right - left) / (bottom - top);
                 let drawable = vector_xml::read_node(node, aspect, &|value| self.color(value))?;
-                Ok(PreviewLayer::from_source(Source::Vector(drawable)).within(bounds))
+                // Read from XML: a zero width is one Android draws.
+                Ok(
+                    PreviewLayer::from_source(Source::Vector(
+                        drawable,
+                        render::ZeroWidth::Hairline,
+                    ))
+                    .within(bounds),
+                )
             }
             "color" => {
                 let value = node.attribute((ANDROID, "color")).ok_or_else(|| {

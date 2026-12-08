@@ -2,6 +2,7 @@ use crate::analysis::{
     Analysis, Compatibility, Diagnostic, DiagnosticCode, ElementLocation, Metrics, Severity,
 };
 use crate::error::{Error, Result};
+use crate::expansion::SVG_NS;
 use crate::vector::{self, VectorDrawable};
 
 pub(crate) struct Processed {
@@ -38,7 +39,6 @@ pub(crate) fn process_as(
     let document = roxmltree::Document::parse(text)?;
     reject_deep_nesting(&document)?;
     crate::expansion::check(&document, MAX_ELEMENT_DEPTH)?;
-    let (mut compatibility, mut diagnostics) = preflight(&document, target);
 
     let options = usvg::Options {
         resources_dir: None,
@@ -52,6 +52,12 @@ pub(crate) fn process_as(
     // the `color()` functions it cannot read, along with the sRGB fallbacks
     // beside them, leaving strokes unpainted and fills black.
     let resolved = crate::css::resolve_color_functions(text, &document);
+    let tree = usvg::Tree::from_data(
+        resolved.source.as_deref().map_or(source, str::as_bytes),
+        &options,
+    )?;
+    let (mut compatibility, mut diagnostics) =
+        preflight(&document, target, vector::masks_lower(&tree));
     if resolved.colors > 0 {
         diagnostics.push(Diagnostic {
             code: DiagnosticCode::WideGamutColor,
@@ -92,10 +98,6 @@ pub(crate) fn process_as(
              display-p3 spelled without character references.",
         );
     }
-    let tree = usvg::Tree::from_data(
-        resolved.source.as_deref().map_or(source, str::as_bytes),
-        &options,
-    )?;
     let mut metrics = Metrics::default();
     let mut options = vector::LowerOptions {
         allow_approximate,
@@ -217,16 +219,45 @@ impl<'a> SourceLines<'a> {
     }
 }
 
+/// Findings read from the source, before the parser normalizes it away.
+///
+/// `masks_lower` says whether lowering keeps every mask the drawing uses,
+/// which the source alone cannot tell.
 fn preflight(
     document: &roxmltree::Document<'_>,
     target: vector::Target,
+    masks_lower: bool,
 ) -> (Compatibility, Vec<Diagnostic>) {
     let mut compatibility = Compatibility::Exact;
     let mut diagnostics = Vec::new();
     let direct = target == vector::Target::Draw;
     let lines = SourceLines::new(document.input_text());
+    // Where the foreign element being walked ends, in bytes of the source.
+    let mut foreign_until = 0;
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let name = node.tag_name().name();
+        let inside_foreign = node.range().start < foreign_until;
+        // The parser reads an element only in the SVG namespace or in none,
+        // and skips any other along with its attributes. One in a foreign
+        // namespace is not the SVG element its local name spells: the
+        // `<xmpGImg:image>` thumbnail Illustrator writes into `<metadata>` is
+        // no image.
+        if !matches!(node.tag_name().namespace(), None | Some(SVG_NS)) {
+            foreign_until = foreign_until.max(node.range().end);
+            if name != "style" {
+                continue;
+            }
+        }
+        // The parser applies every stylesheet it can read, wherever it is and
+        // whatever its namespace, and reads only CSS.
+        if name == "style" && !matches!(node.attribute("type"), None | Some("text/css")) {
+            continue;
+        }
+        // An SVG element inside a foreign one is drawn only when a `<use>`
+        // reaches it. What it would rewrite is not listed, since usually
+        // nothing does; what cannot be converted is still reported, since a
+        // `<use>` that draws it would draw it wrongly.
+        let notes = !inside_foreign || name == "style";
         let location = || {
             let (line, column) = lines.position(node.range().start);
             Some(ElementLocation {
@@ -235,10 +266,18 @@ fn preflight(
                 column,
             })
         };
+        let note = |compatibility: &mut Compatibility,
+                    diagnostics: &mut Vec<Diagnostic>,
+                    construct: &str| {
+            if notes {
+                vector::note_normalization(compatibility, diagnostics, construct, location);
+            }
+        };
         match name {
             "svg" => {
                 let width = node.attribute("width");
                 let height = node.attribute("height");
+                let nested = node.parent_element().is_some();
                 if width.is_some_and(is_percentage) || height.is_some_and(is_percentage) {
                     push_unsupported(
                         &mut compatibility,
@@ -250,18 +289,17 @@ fn preflight(
                     );
                 } else if width.is_none() || height.is_none() {
                     if width.is_none() && height.is_none() && node.has_attribute("viewBox") {
-                        vector::note_normalization(
+                        note(
                             &mut compatibility,
                             &mut diagnostics,
                             // A nested `<svg>` without a size fills the
                             // viewport around it; only the root takes its
                             // size from the viewBox.
-                            if node.parent_element().is_none() {
-                                "missing width and height"
-                            } else {
+                            if nested {
                                 "nested <svg>"
+                            } else {
+                                "missing width and height"
                             },
-                            location,
                         );
                     } else {
                         push_unsupported(
@@ -273,11 +311,21 @@ fn preflight(
                             "Set width and height or provide a viewBox.",
                         );
                     }
+                } else if nested {
+                    // A nested `<svg>` with a size is rewritten as well: it
+                    // becomes a clip, and its position and viewBox are
+                    // applied to the geometry inside it.
+                    note(&mut compatibility, &mut diagnostics, "nested <svg>");
                 }
             }
             "mask" if direct => {}
             "mask" if source_mask_may_lower(&node) => {
-                vector::note_normalization(&mut compatibility, &mut diagnostics, "<mask>", location)
+                // The source cannot show everything lowering checks, a fill
+                // rule the mask inherits for one. A mask lowering rejects is
+                // not rewritten, and lowering reports it.
+                if masks_lower {
+                    note(&mut compatibility, &mut diagnostics, "<mask>");
+                }
             }
             "mask" => push_unsupported(
                 &mut compatibility,
@@ -372,20 +420,19 @@ fn preflight(
                 "Remove the element, or replace its content with plain SVG shapes.",
             ),
             "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "use" | "style"
-            | "marker" | "symbol" | "a" => vector::note_normalization(
-                &mut compatibility,
-                &mut diagnostics,
-                &format!("<{name}>"),
-                location,
-            ),
+            | "marker" | "symbol" | "a" => {
+                note(&mut compatibility, &mut diagnostics, &format!("<{name}>"))
+            }
             _ => {}
         }
 
         if node.has_attribute("transform") {
-            vector::note_normalization(&mut compatibility, &mut diagnostics, "transform", location);
+            note(&mut compatibility, &mut diagnostics, "transform");
         }
-        if has_nondefault_opacity(&node) {
-            vector::note_normalization(&mut compatibility, &mut diagnostics, "opacity", location);
+        // A drawable folds opacity into each shape's alpha. The draw target
+        // rewrites nothing: it keeps the opacity on a layer of its own.
+        if !direct && has_nondefault_opacity(&node) {
+            note(&mut compatibility, &mut diagnostics, "opacity");
         }
         if node.has_attribute("filter") || style_contains(&node, "filter:") {
             push_unsupported(

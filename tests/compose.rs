@@ -168,9 +168,8 @@ fn compose_nests_groups_for_a_mask_that_lowers_to_two_clip_paths() {
 fn compose_writes_group_transforms_that_a_drawable_group_uses() {
     let kotlin = compose(&source_of(&fixture("elliptical_glow.svg")), "Glow");
     assert!(
-        kotlin.contains(
-            "group(rotate = -20.000002f, pivotX = 12.000001f, pivotY = 12f, scaleY = 0.5f) {\n"
-        ),
+        kotlin
+            .contains("group(rotate = -20f, pivotX = 12.000001f, pivotY = 12f, scaleY = 0.5f) {\n"),
         "{kotlin}"
     );
 }

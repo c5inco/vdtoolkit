@@ -113,6 +113,38 @@ follow [Semantic Versioning](https://semver.org/).
   fit one dp smaller than the largest that passes. The fit is now found by
   rendering the layer at the candidate fits, and the suggestion also names the
   recommended fit.
+- A gradient whose geometry f32 arithmetic could not work out no longer paints
+  one solid stop while reporting `exact_with_normalization`. A linear gradient
+  with a very long axis and a radial gradient stretched into a very thin
+  ellipse, such as `r="1"` under `gradientTransform="scale(10000 1)"` on a
+  path a few units wide, are now lowered as gradients. A gradient whose
+  transformed coordinates do not fit the numbers a drawable is written in,
+  such as a radius of `1e38`, is rejected with `VDT003`; some of these used to
+  write `inf` into the drawable. So is an
+  ellipse more than 1000:1 whose shortened long axis would change what the
+  path paints, by more than an 8-bit colour step or by moving a colour change,
+  which includes one on a stroke that used to paint its last stop. `optimize`
+  no longer rounds the pivot, rotation, or scale of an elliptical gradient's
+  group to three decimals, which moved the path drawn in it: at a scale of
+  `0.0014` a full-canvas fill shrank to the middle 70%. The path in that group
+  is mapped in f64, so artwork tens of thousands of units across keeps its
+  elliptical gradients. `optimize` no longer rounds a coordinate near the top
+  of the f32 range to `inf`, and a `VDT003` error is no longer hidden behind a
+  `VDT003` warning for the same file.
+- `VDT011` lists a nested `<svg>` that has a width and height, which is
+  positioned, scaled, and clipped like one without, so `--strict` no longer
+  accepts it as exact.
+- `VDT011` no longer lists a `<mask>` that `VDT001` rejects, such as a white
+  shape filled by the even-odd rule.
+- Elements in a namespace other than SVG, such as editor metadata, are no
+  longer read as the SVG elements their names spell. `<custom:rect/>` raised
+  `VDT011`, and the `<xmpGImg:image>` thumbnail in Illustrator's metadata
+  failed conversion with `VDT005`. SVG elements inside them are no longer
+  listed in `VDT011`, but are still reported when they cannot be converted,
+  since a `<use>` can draw them. A `<style>` that is not CSS is no longer
+  listed.
+- `compose --draw --strict` accepts opacity, which the draw target keeps as a
+  layer instead of rewriting it.
 
 ### Changed
 

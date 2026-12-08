@@ -47,7 +47,7 @@ public val Features: ImageVector
                             1f to Color(0x800000FF),
                         ),
                         start = Offset(0f, 0f),
-                        end = Offset(23.999998f, 0f),
+                        end = Offset(24f, 0f),
                         tileMode = TileMode.Repeated,
                     ),
                     pathFillType = PathFillType.EvenOdd,
@@ -75,7 +75,7 @@ public val Features: ImageVector
                     lineTo(12f, 4f)
                     lineTo(21f, 20f)
                 }
-                group(rotate = 20.000002f, pivotX = 9.224191f, pivotY = 9.742397f, scaleY = 0.5f) {
+                group(rotate = 20f, pivotX = 9.224191f, pivotY = 9.742397f, scaleY = 0.5f) {
                     path(
                         fill = Brush.radialGradient(
                             colorStops = arrayOf(
@@ -87,11 +87,11 @@ public val Features: ImageVector
                         ),
                         fillAlpha = 0.5f,
                     ) {
-                        moveTo(17.303205f, 8.666336f)
-                        curveTo(18.24767f, 13.856115f, 16.909733f, 19.594536f, 14.314845f, 21.483463f)
-                        curveTo(11.719954f, 23.372387f, 8.850743f, 20.696518f, 7.906281f, 15.506739f)
-                        curveTo(6.961818f, 10.316957f, 8.299753f, 4.578536f, 10.894644f, 2.689611f)
-                        curveTo(13.489533f, 0.800685f, 16.358744f, 3.476555f, 17.303205f, 8.666336f)
+                        moveTo(17.303207f, 8.666336f)
+                        curveTo(18.24767f, 13.856115f, 16.909735f, 19.594538f, 14.314844f, 21.483463f)
+                        curveTo(11.719954f, 23.372389f, 8.850743f, 20.696518f, 7.906281f, 15.506739f)
+                        curveTo(6.961818f, 10.316959f, 8.299753f, 4.578536f, 10.894643f, 2.689611f)
+                        curveTo(13.489532f, 0.800686f, 16.358744f, 3.476556f, 17.303207f, 8.666336f)
                         close()
                     }
                 }

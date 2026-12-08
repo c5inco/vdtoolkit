@@ -286,39 +286,64 @@ fn measure_nodes(
                 measure_nodes(&group.children, transform, clip, painted);
             }
             VectorNode::Path(path) => {
-                let Some(geometry) = build(&path.path_data) else {
-                    continue;
-                };
-                let fill = path
+                let fills = path
                     .fill
                     .as_ref()
-                    .and_then(|fill| shader(fill, path.fill_alpha))
-                    .and_then(|_| geometry.clone().transform(transform));
-                // The outline is stroked before the transform, as drawing
-                // strokes it, so a scaled group scales its width too.
-                let stroke = path
+                    .is_some_and(|fill| shader(fill, path.fill_alpha).is_some());
+                let strokes = path
                     .stroke
                     .as_ref()
-                    .and_then(|stroke| shader(stroke, path.stroke_alpha))
-                    .and_then(|_| {
-                        let scale = transform.get_scale();
-                        geometry.stroke(&stroke(path), scale.0.max(scale.1).max(1.0) * 16.0)
-                    })
-                    .and_then(|outline| outline.transform(transform));
-                for outline in [fill, stroke].into_iter().flatten() {
-                    let Some(mut shape) = outline.compute_tight_bounds().map(bounds) else {
+                    .is_some_and(|stroke| shader(stroke, path.stroke_alpha).is_some());
+                // A fill paints only inside the boxes of its subpaths, and
+                // a dashed outline lies inside the whole one, so each subpath
+                // is measured on its own, and stroked without its dashes.
+                let mut outline = stroke(path);
+                outline.dash = None;
+                let scale = transform.get_scale();
+                let precision = scale.0.max(scale.1).max(1.0) * 16.0;
+                for subpath in subpaths(&path.path_data) {
+                    let Some(geometry) = build(&subpath) else {
                         continue;
                     };
-                    if let Some(clip) = clip {
-                        shape = intersection(shape, clip);
-                    }
-                    if shape.right >= shape.left && shape.bottom >= shape.top {
-                        painted.push(shape);
+                    // The outline is stroked before the transform, as
+                    // drawing strokes it, so a scaled group scales its width.
+                    let stroked = strokes
+                        .then(|| geometry.stroke(&outline, precision))
+                        .flatten();
+                    let fill = fills.then_some(geometry);
+                    for shape in [fill, stroked].into_iter().flatten() {
+                        let Some(mut shape) = shape
+                            .transform(transform)
+                            .and_then(|shape| shape.compute_tight_bounds())
+                            .map(bounds)
+                        else {
+                            continue;
+                        };
+                        if let Some(clip) = clip {
+                            shape = intersection(shape, clip);
+                        }
+                        if shape.right >= shape.left && shape.bottom >= shape.top {
+                            painted.push(shape);
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/// Path data split before each move, one subpath each.
+fn subpaths(data: &PathData) -> Vec<PathData> {
+    let mut subpaths: Vec<PathData> = Vec::new();
+    for command in &data.0 {
+        match subpaths.last_mut() {
+            Some(subpath) if !matches!(command, PathCommand::Move(..)) => {
+                subpath.0.push(command.clone());
+            }
+            _ => subpaths.push(PathData(vec![command.clone()])),
+        }
+    }
+    subpaths
 }
 
 /// Bounds that hold nothing, which stay empty through any intersection.

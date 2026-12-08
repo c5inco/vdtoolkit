@@ -2361,6 +2361,32 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
     );
     assert_eq!(hidden.analysis.metrics.clip_paths, 1);
     assert_eq!(hidden.analysis.minimum_api, Some(21));
+    // The same holds when the overflow is one subpath of a path whose other
+    // subpath stays inside.
+    let subpath = fitted(
+        r##"<defs><clipPath id="c"><rect x="-20" width="120" height="50"/></clipPath></defs>
+        <path clip-path="url(#c)" d="M10 10H20V20H10Z M-20 60H-10V70H-20Z" fill="#000"/>"##,
+        "0 0 100 100",
+        52.0,
+    );
+    assert_eq!(subpath.analysis.metrics.clip_paths, 1);
+    assert_eq!(subpath.analysis.minimum_api, Some(21));
+    // Clipped paint is what VDT019 measures. At 66dp the middle of the top
+    // edge is 33dp from the centre, inside the safe zone, but the dot over it
+    // reaches 35.75dp until the viewBox clips it.
+    let dot = fitted(
+        r##"<circle cx="12" cy="0" r="1" fill="#000"/>"##,
+        "0 0 24 24",
+        66.0,
+    );
+    assert!(
+        dot.analysis
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code.as_str() != "VDT019"),
+        "{:?}",
+        dot.analysis.diagnostics
+    );
     // One that does not hide it takes the viewBox clip beside it, and two
     // clips need API 24, which the fit reports.
     let shown = fitted(

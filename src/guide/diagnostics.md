@@ -5,7 +5,7 @@
 ```json
 {
   "path": "logo.svg",
-  "icon": { "kind": "adaptive-foreground", "fit": 66.0, "fit_mode": "contain" },
+  "icon": { "kind": "adaptive-foreground", "fit": 66.0, "fit_mode": "contain", "fit_to": "viewbox" },
   "compatibility": "exact",
   "minimum_api": 21,
   "diagnostics": [
@@ -15,7 +15,8 @@
 }
 ```
 
-- `icon` is present when `--as` was given.
+- `icon` is present when `--as` was given. `fit_to` is there for
+  `adaptive-foreground` only.
 - `compatibility` is `exact`, `exact_with_normalization`, `approximate`, or
   `unsupported`. The first two convert. `approximate` converts only with
   `--allow-approximate`; `--strict` accepts only `exact`.
@@ -37,8 +38,9 @@
   an icon outside the safe zone. These are usually fixed with an option such
   as `--fit` or `--size`.
 - `info` needs no action, except `VDT004` when `minimum_api` is above the
-  module's `minSdk`, and `VDT023`, which says part of the background artwork
-  was cropped and is worth repeating to the user.
+  module's `minSdk`, `VDT023`, which says part of the background artwork
+  was cropped and is worth repeating to the user, and `VDT028`, which says the
+  logo sits off the layer's centre.
 
 Every error and warning carries a `suggestion`; follow it. When the fix is a
 mechanical SVG edit that does not change the look, such as setting a viewBox,

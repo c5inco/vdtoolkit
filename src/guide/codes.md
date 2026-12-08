@@ -236,3 +236,13 @@ gradient of its own, does not compile.
 Fix in the artwork: flatten the nested masks, or split the drawing into several
 icons. Nothing here is a limit of Compose or of the SVG; it is the size of one
 generated method, and the `ImageVector` target has the same one.
+
+## VDT028: off-centre content
+
+Info. Adaptive foreground or monochrome content sits more than 1dp from the
+centre of the 108dp layer, because the art is off-centre in its viewBox and
+`--fit` centres the viewBox. The message names the offset. Pass
+`--fit-to content` to scale and centre the painted content instead, then
+inspect again, since `--fit` then sizes the content, and follow `VDT019`.
+Keep the default when the offset is deliberate optical centring. Do not shift
+the viewBox by hand.

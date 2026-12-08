@@ -50,6 +50,27 @@ scaled to, centered on the 108dp layer.
   suggestion names the fit that works. Pass that fit, inspect again, and
   generate with it.
 
+## Off-centre art: `--fit-to content`
+
+By default `--fit` scales and centres the SVG's *viewBox*, so art drawn
+off-centre in its viewBox stays off-centre on the device. `VDT028` reports
+that, naming the offset. `--fit-to content` scales and centres the *painted
+content* instead: its bounds, limited to the viewBox, go into the `--fit`
+square, centred on the layer. Do not shift the viewBox by hand.
+
+- `--fit` then sizes the content, not the viewBox, so padding the SVG drew
+  around the art no longer counts. Inspect again with `--fit-to content`
+  and follow `VDT019`.
+- The foreground and monochrome share one placement, centred on the union of
+  both layers' content, so they stay aligned. Inspect each alone and the
+  placement can differ slightly when their content differs; `adaptive` is
+  what counts.
+- Paint outside the viewBox stays hidden, as it is in the SVG. The content
+  measured is what the SVG shows, so the layer shows exactly that, centred.
+- A small offset can be deliberate optical centring, such as a play triangle
+  nudged right. Keep the default then.
+- The background always places its viewBox.
+
 ## Fitting a background SVG: `--background-fit`
 
 `cover`, the default, fills the layer and crops whatever overflows. That is

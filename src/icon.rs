@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use crate::analysis::{Bounds, Diagnostic, DiagnosticCode, Severity};
-use crate::{Asset, Fit, FitMode, Flattening, Result, adaptive, notification};
+use crate::{Asset, Fit, FitMode, FitTo, Flattening, Result, adaptive, notification};
 
 /// What an SVG is being turned into, which decides the canvas it is fitted
 /// to and the findings that apply to the result.
@@ -53,6 +53,11 @@ const NOTIFICATION_PLATE_COVERAGE: f32 = 0.9;
 /// worth reporting.
 const BACKGROUND_CROP_NOTE: f32 = 0.005;
 
+/// How far in dp the center of a foreground's content may sit from the
+/// layer's center before it is worth a note. Below a dp the offset is
+/// rounding in the artwork, or optical centering too small to see.
+const OFF_CENTER_NOTE: f32 = 1.0;
+
 impl Asset {
     /// Turn this asset into an icon of `kind`, scaled uniformly and centered
     /// so the source viewport fits inside a `fit` dp square on the kind's
@@ -63,8 +68,10 @@ impl Asset {
     /// as a `VDT021` note. Artwork that paints almost the whole canvas
     /// gets a `VDT017` warning, and artwork with nothing painted a
     /// `VDT018` warning. An adaptive foreground whose content leaves the
-    /// 66dp safe zone gets `VDT019`, an adaptive background that does not
-    /// paint every pixel of the layer gets `VDT020`, and an adaptive
+    /// 66dp safe zone gets `VDT019`, one whose content a viewBox fit leaves
+    /// off the layer's center gets a `VDT028` note, an adaptive background
+    /// that does not paint every pixel of the layer gets `VDT020`, and an
+    /// adaptive
     /// background that [`FitMode::Cover`] scaled past the edges of the layer
     /// gets `VDT023` naming how much the layer cropped. None of these change
     /// the compatibility or the minimum API, but the fit can: it clips paint
@@ -125,6 +132,9 @@ impl Asset {
             }
             IconKind::AdaptiveForeground => {
                 self.fit_adaptive_layer(fit)?;
+                if fit.to == FitTo::ViewBox {
+                    self.analysis.diagnostics.extend(self.off_center_finding());
+                }
                 if let Some(reach) = self.painted_reach() {
                     let remedy = format!(
                         "Scale the artwork into the circle with --fit {} or smaller.",
@@ -199,6 +209,47 @@ impl Asset {
             }
         }
         Ok(())
+    }
+
+    /// A note when a fitted foreground's content is centered noticeably away
+    /// from the layer's center, which `--fit-to content` corrects.
+    fn off_center_finding(&self) -> Option<Diagnostic> {
+        let bounds = self.analysis.metrics.content_bounds?;
+        let center = adaptive::ADAPTIVE_ICON_SIZE / 2.0;
+        let dx = (bounds.left + bounds.right) / 2.0 - center;
+        let dy = (bounds.top + bounds.bottom) / 2.0 - center;
+        if dx.hypot(dy) <= OFF_CENTER_NOTE {
+            return None;
+        }
+        let axis = |offset: f32, negative: &str, positive: &str| {
+            (offset.abs() >= 0.05).then(|| {
+                format!(
+                    "{}dp {}",
+                    short(offset.abs()),
+                    if offset < 0.0 { negative } else { positive }
+                )
+            })
+        };
+        let offset = [axis(dx, "left of", "right of"), axis(dy, "above", "below")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" and ");
+        Some(Diagnostic {
+            code: DiagnosticCode::OffCenterContent,
+            severity: Severity::Info,
+            message: format!(
+                "the content's center is {offset} the layer's center, because the artwork is \
+                 off-center in its viewBox and --fit centers the viewBox"
+            ),
+            location: None,
+            suggestion: Some(
+                "Pass --fit-to content to scale and center the painted content instead, then \
+                 inspect again: --fit then sizes the content, not the viewBox. Keep the \
+                 viewBox fit if the offset is deliberate optical centering."
+                    .to_owned(),
+            ),
+        })
     }
 
     /// Content bounds when they stop short of some edge of the 108dp layer.

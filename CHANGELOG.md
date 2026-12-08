@@ -6,6 +6,24 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `--fit-to content` on `vdt adaptive` and on `vdt inspect --as
+  adaptive-foreground` scales and centres the painted content of a foreground
+  or monochrome layer, instead of its viewBox, into the `--fit` square. Art
+  drawn off-centre in its viewBox now comes out centred without editing the
+  SVG. The content is the painted bounds limited to the viewBox, and paint past
+  the viewBox stays hidden as it is in the SVG, so the layer shows what the SVG
+  shows, centred. The foreground and monochrome share one placement, centred
+  on the union of both layers' content, so they stay aligned. `viewbox`, the
+  default, keeps the existing placement, and the background is unaffected. The
+  library has `FitTo`, a `Fit::to` field, and `Asset::content_region` for the
+  shared placement; `inspect --format json` reports `fit_to` for an adaptive
+  foreground.
+- `VDT028`, a note when a foreground's content sits more than 1dp off the
+  layer's centre under the viewBox fit, naming the offset and suggesting
+  `--fit-to content`.
+
 ### Fixed
 
 - A fitted adaptive layer or notification icon no longer shows paint that

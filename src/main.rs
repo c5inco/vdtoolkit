@@ -7,7 +7,7 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use vdtoolkit::{
     Analysis, AnalysisReport, Asset, Bounds, Compatibility, Diagnostic, DiagnosticCode, Error, Fit,
-    FitMode, IconKind, ImageFormat, Metrics, MetricsReport, Result, Severity,
+    FitMode, FitTo, IconKind, ImageFormat, Metrics, MetricsReport, Result, Severity,
 };
 use walkdir::WalkDir;
 
@@ -205,6 +205,15 @@ struct AdaptiveArgs {
     /// 66 for a logo; 66 is the safe zone that no launcher mask hides.
     #[arg(long)]
     fit: Option<f32>,
+    /// What --fit scales into its square and centers on the layer, for the
+    /// foreground and monochrome SVGs. `viewbox`, the default, places the
+    /// SVG's viewBox, so art drawn off-center in it stays off-center.
+    /// `content` places the painted content instead: the foreground and
+    /// monochrome share one placement, the union of their content, so they
+    /// stay aligned. Paint outside the viewBox stays hidden, as in the SVG.
+    /// The background is not affected.
+    #[arg(long, value_enum, value_name = "TARGET")]
+    fit_to: Option<FitToArg>,
     /// Also write a legacy icon for devices below API 26: the background and
     /// foreground under a circular mask. It is a vector in `mipmap/`, or, when
     /// the art needs API 24, a vector in `mipmap-anydpi-v24/` plus lossless
@@ -253,6 +262,13 @@ struct ReportArgs {
     /// `--as adaptive-background`. Defaults to what `adaptive` uses: `cover`.
     #[arg(long, value_enum, value_name = "MODE", requires = "as_kind")]
     background_fit: Option<FitModeArg>,
+    /// What --fit scales into its square and centers, for
+    /// `--as adaptive-foreground`: `viewbox`, the default, or `content`, the
+    /// painted content, as `adaptive --fit-to` places it. `adaptive` centers
+    /// a foreground and monochrome on the union of both, so inspecting one
+    /// alone can place it slightly differently when their content differs.
+    #[arg(long, value_enum, value_name = "TARGET", requires = "as_kind")]
+    fit_to: Option<FitToArg>,
     /// Treat safe normalization as incompatible.
     #[arg(long)]
     strict: bool,
@@ -298,12 +314,32 @@ impl From<FitModeArg> for FitMode {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum FitToArg {
+    /// Scale and center the SVG's viewBox.
+    Viewbox,
+    /// Scale and center the painted content.
+    Content,
+}
+
+impl From<FitToArg> for FitTo {
+    fn from(to: FitToArg) -> Self {
+        match to {
+            FitToArg::Viewbox => Self::ViewBox,
+            FitToArg::Content => Self::Content,
+        }
+    }
+}
+
 /// The icon a report was made for, when `--as` was given.
 #[derive(Clone, Copy, Serialize)]
 struct IconTarget {
     kind: IconKind,
     fit: f32,
     fit_mode: FitMode,
+    /// What the fit places, for the kinds `--fit-to` applies to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fit_to: Option<FitTo>,
 }
 
 impl IconTarget {
@@ -312,6 +348,7 @@ impl IconTarget {
         Fit {
             size: self.fit,
             mode: self.fit_mode,
+            to: self.fit_to.unwrap_or_default(),
         }
     }
 }
@@ -733,9 +770,12 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
     validate_resource_name(&args.name)?;
     // --fit places vector artwork. A raster layer is copied, never resampled,
     // so there is nothing for it to place.
-    if args.fit.is_some() && args.foreground.is_none() && args.monochrome.is_none() {
+    if (args.fit.is_some() || args.fit_to.is_some())
+        && args.foreground.is_none()
+        && args.monochrome.is_none()
+    {
         return Err(Error::InvalidInput(
-            "--fit places vector artwork, and vdt cannot scale a raster layer without resampling \
+            "--fit and --fit-to place vector artwork, and vdt cannot scale a raster layer without resampling \
              it; draw the image with its artwork already inside the 66dp safe zone"
                 .to_owned(),
         ));
@@ -786,16 +826,35 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
     let mut images: Vec<(PathBuf, Vec<u8>)> = Vec::new();
 
     // Every layer is read before anything is written, so a failing layer
-    // leaves the resource directory untouched.
-    let (foreground, foreground_reference) = match (&args.foreground, &args.foreground_image) {
-        (Some(path), _) => {
-            let Some(layer) = adaptive_layer(
-                &args,
-                path,
-                Fit::contain(fit),
-                IconKind::AdaptiveForeground,
-                "--foreground-image",
-            ) else {
+    // leaves the resource directory untouched. The foreground and monochrome
+    // SVGs are converted before either is placed, because under
+    // --fit-to content they share one placement.
+    let foreground_svg = match &args.foreground {
+        Some(path) => match convert_layer(&args, path, "--foreground-image") {
+            Some(asset) => Some((path, asset)),
+            None => return Ok(Outcome::Failed),
+        },
+        None => None,
+    };
+    let monochrome_svg = match &args.monochrome {
+        Some(path) => match convert_layer(&args, path, "--monochrome-image") {
+            Some(asset) => Some((path, asset)),
+            None => return Ok(Outcome::Failed),
+        },
+        None => None,
+    };
+    let layer_fit = shared_fit(
+        Fit::contain(fit),
+        args.fit_to.map_or(FitTo::ViewBox, FitTo::from),
+        foreground_svg
+            .iter()
+            .chain(&monochrome_svg)
+            .map(|(_, asset)| asset),
+    );
+    let (foreground, foreground_reference) = match (foreground_svg, &args.foreground_image) {
+        (Some((path, asset)), _) => {
+            let Some(layer) = place_layer(path, asset, layer_fit, IconKind::AdaptiveForeground)
+            else {
                 return Ok(Outcome::Failed);
             };
             files.push((
@@ -822,11 +881,11 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
                 &args,
                 path,
                 Fit {
-                    size: vdtoolkit::ADAPTIVE_ICON_SIZE,
                     mode: args.background_fit.map_or(
                         IconKind::AdaptiveBackground.default_fit().mode,
                         FitMode::from,
                     ),
+                    ..IconKind::AdaptiveBackground.default_fit()
                 },
                 IconKind::AdaptiveBackground,
                 "--background-image",
@@ -869,15 +928,10 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
         }
         (None, None, None) => unreachable!("clap requires a background layer"),
     };
-    let monochrome_reference = match (&args.monochrome, &args.monochrome_image) {
-        (Some(path), _) => {
-            let Some(layer) = adaptive_layer(
-                &args,
-                path,
-                Fit::contain(fit),
-                IconKind::AdaptiveForeground,
-                "--monochrome-image",
-            ) else {
+    let monochrome_reference = match (monochrome_svg, &args.monochrome_image) {
+        (Some((path, asset)), _) => {
+            let Some(layer) = place_layer(path, asset, layer_fit, IconKind::AdaptiveForeground)
+            else {
                 return Ok(Outcome::Failed);
             };
             files.push((
@@ -1196,26 +1250,40 @@ fn adaptive_layer(
     kind: IconKind,
     image_flag: &str,
 ) -> Option<Asset> {
+    place_layer(input, convert_layer(args, input, image_flag)?, fit, kind)
+}
+
+/// Convert one layer SVG, or report the failure with its path and return
+/// `None`.
+fn convert_layer(args: &AdaptiveArgs, input: &Path, image_flag: &str) -> Option<Asset> {
     let layer = || -> Result<Asset> {
-        let mut asset = vdtoolkit::convert_file_with_options(input, args.allow_approximate)
-            .map_err(|error| match error {
+        let asset = vdtoolkit::convert_file_with_options(input, args.allow_approximate).map_err(
+            |error| match error {
                 Error::InvalidInput(message) if message == "this is a raster image, not an SVG" => {
                     Error::InvalidInput(format!(
                         "{message}; use {image_flag} for a raster adaptive layer"
                     ))
                 }
                 error => error,
-            })?;
+            },
+        )?;
         if args.strict && asset.analysis.compatibility != Compatibility::Exact {
             return Err(Error::InvalidInput(
                 "requires normalization and was rejected by --strict".to_owned(),
             ));
         }
-        asset.to_icon(kind, fit)?;
         Ok(asset)
     };
-    match layer() {
-        Ok(asset) => {
+    layer()
+        .map_err(|error| print_error(Some(input), &error))
+        .ok()
+}
+
+/// Fit a converted layer as `kind`, printing its findings, or report the
+/// failure with its path and return `None`.
+fn place_layer(input: &Path, mut asset: Asset, fit: Fit, kind: IconKind) -> Option<Asset> {
+    match asset.to_icon(kind, fit) {
+        Ok(()) => {
             print_findings(input, &asset.analysis);
             Some(asset)
         }
@@ -1223,6 +1291,27 @@ fn adaptive_layer(
             print_error(Some(input), &error);
             None
         }
+    }
+}
+
+/// The fit for layers that must line up, such as a foreground and its
+/// monochrome version. Under [`FitTo::Content`] they are centered on the
+/// union of their content, so each keeps its position relative to the other.
+fn shared_fit<'a>(fit: Fit, to: FitTo, layers: impl Iterator<Item = &'a Asset>) -> Fit {
+    if to != FitTo::Content {
+        return Fit { to, ..fit };
+    }
+    let region = layers
+        .filter_map(|layer| layer.content_region(fit))
+        .reduce(|a, b| Bounds {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        });
+    Fit {
+        to: region.map_or(FitTo::ViewBox, FitTo::Region),
+        ..fit
     }
 }
 
@@ -1445,12 +1534,20 @@ fn report(args: ReportArgs, inspect: bool) -> Result<Outcome> {
             "--background-fit applies to --as adaptive-background".to_owned(),
         ));
     }
+    if args.fit_to.is_some() && !matches!(args.as_kind, Some(IconKindArg::AdaptiveForeground)) {
+        return Err(Error::InvalidInput(
+            "--fit-to applies to --as adaptive-foreground; a background always places its viewBox"
+                .to_owned(),
+        ));
+    }
     let icon = args.as_kind.map(|kind| {
         let default = IconKind::from(kind).default_fit();
         IconTarget {
             kind: kind.into(),
             fit: args.fit.unwrap_or(default.size),
             fit_mode: args.background_fit.map_or(default.mode, FitMode::from),
+            fit_to: matches!(kind, IconKindArg::AdaptiveForeground)
+                .then(|| args.fit_to.map_or(FitTo::ViewBox, FitTo::from)),
         }
     });
     if let Some(icon) = icon.filter(|icon| !(icon.fit > 0.0 && icon.fit <= icon.kind.canvas())) {

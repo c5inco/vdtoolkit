@@ -57,7 +57,7 @@ Output filenames are normalized to valid Android resource names (`lowercase_with
 vdt convert hero.svg --size 24 -o res/drawable-anydpi/ic_hero.xml
 ```
 
-Pass `--as <notification|adaptive-foreground|adaptive-background>` (plus `--fit` or `--background-fit`) to `check` or `inspect` to run icon-specific placement and compatibility checks without writing files. Adaptive layer inspection also accepts PNG, WebP, and (for backgrounds) JPEG files:
+Pass `--as <notification|adaptive-foreground|adaptive-background>` (plus `--fit`, `--fit-to`, or `--background-fit`) to `check` or `inspect` to run icon-specific placement and compatibility checks without writing files. Adaptive layer inspection also accepts PNG, WebP, and (for backgrounds) JPEG files:
 
 ```sh
 vdt inspect icons/ --as notification --format json
@@ -111,6 +111,7 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 | `--background-fit cover\|contain` | How a background SVG scales onto the 108dp layer (`cover` by default so non-square art fills every edge; `contain` letterboxes). |
 | `--monochrome <svg>` or `--monochrome-image <png\|webp>` | Optional monochrome layer for Android 13+ themed icons. |
 | `--fit <dp>` | Centered square that *vector* foreground and monochrome artwork is scaled to fit on the 108dp layer (default `108`). Circular launcher masks show a 36dp radius, so a round mark can fill `66` while a full-bleed square mark needs ~`47`. |
+| `--fit-to viewbox\|content` | What `--fit` scales and centers: the SVG's viewBox (default) or its painted content, for art drawn off-center in its viewBox. Under `content` the foreground and monochrome share one placement, centered on the union of their content, and paint past the viewBox stays hidden. |
 | `--name <name>` | Resource name (`ic_launcher` by default). |
 | `--legacy` | Also write a pre-API 26 48dp icon (`mipmap/<name>.xml`, or `mipmap-anydpi-v24/` plus density WebPs for API 21–23 when the vector uses API 24 features), removing conflicting legacy mipmap files. |
 | `--optimize` | Shorten numbers and path data in generated vectors after fitting. |
@@ -123,6 +124,7 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 | `VDT024` | Warning: raster layer image is not square and will be stretched by Android. |
 | `VDT025` | Raster layer image differs from the 432px xxxhdpi target (warning when smaller, note when larger). |
 | `VDT026` | Warning: `--foreground-image` has no transparent pixels and hides the background layer. |
+| `VDT028` | Note: foreground/monochrome content is more than 1dp off the layer's center because the art is off-center in its viewBox; suggests `--fit-to content`. |
 
 Every layer is validated before any file is written, leaving the output directory untouched on error.
 

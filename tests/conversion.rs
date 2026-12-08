@@ -2794,7 +2794,7 @@ fn cli_adaptive_places_a_raster_foreground_and_judges_it_as_a_foreground() {
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("--fit places vector artwork"),
+            .contains("--fit and --fit-to place vector artwork"),
     );
 
     // ...but it still applies when a vector monochrome layer is also given.
@@ -3342,6 +3342,174 @@ fn cli_adaptive_prints_the_safe_zone_note() {
         .unwrap_or_else(|| panic!("no safe-zone finding printed:\n{stderr}"));
     assert!(note.starts_with("note:"), "{note}");
     assert!(note.contains("past the 33dp Android asks"), "{note}");
+}
+
+/// The coordinates of every `android:pathData` in `xml`, one list per path.
+fn path_numbers(xml: &str) -> Vec<Vec<f32>> {
+    xml.split("android:pathData=\"")
+        .skip(1)
+        .map(|rest| {
+            rest[..rest.find('"').unwrap()]
+                .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                .filter(|token| !token.is_empty())
+                .map(|token| token.parse().unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+fn assert_all_close(actual: &[f32], expected: &[f32]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!((a - e).abs() < 1e-3, "{actual:?} is not {expected:?}");
+    }
+}
+
+#[test]
+fn fit_to_content_centers_off_center_artwork_on_the_layer() {
+    // A 20 × 10 bar in the lower left of its viewBox. A viewBox fit keeps it
+    // there; a content fit scales the bar itself into the 66dp square and
+    // centers it: 66 wide, 33 tall, about the layer's center at 54.
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="50" width="20" height="10"/></svg>"##;
+    let fit = vdtoolkit::Fit {
+        to: vdtoolkit::FitTo::Content,
+        ..vdtoolkit::Fit::contain(66.0)
+    };
+    let mut asset = vdtoolkit::convert(source).unwrap();
+    asset
+        .to_icon(vdtoolkit::IconKind::AdaptiveForeground, fit)
+        .unwrap();
+    assert_all_close(
+        &path_numbers(&asset.to_xml())[0],
+        &[21.0, 37.5, 87.0, 37.5, 87.0, 70.5, 21.0, 70.5],
+    );
+    let codes = |asset: &vdtoolkit::Asset| -> Vec<&str> {
+        asset
+            .analysis
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect()
+    };
+    assert!(!codes(&asset).contains(&"VDT028"));
+
+    // Under the viewBox fit the same artwork is noted as off-center.
+    let mut asset = vdtoolkit::convert(source).unwrap();
+    asset
+        .to_icon(
+            vdtoolkit::IconKind::AdaptiveForeground,
+            vdtoolkit::Fit::contain(66.0),
+        )
+        .unwrap();
+    let note = asset
+        .analysis
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code.as_str() == "VDT028")
+        .expect("off-center content is noted");
+    assert!(matches!(note.severity, Severity::Info));
+    assert!(note.message.contains("left of"), "{}", note.message);
+    assert!(
+        note.suggestion
+            .as_deref()
+            .unwrap()
+            .contains("--fit-to content")
+    );
+}
+
+#[test]
+fn fit_to_content_changes_nothing_for_artwork_that_fills_its_viewbox() {
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="12" fill="#fff"/></svg>"##;
+    let fitted = |to| {
+        let mut asset = vdtoolkit::convert(source).unwrap();
+        asset
+            .to_icon(
+                vdtoolkit::IconKind::AdaptiveForeground,
+                vdtoolkit::Fit {
+                    to,
+                    ..vdtoolkit::Fit::contain(66.0)
+                },
+            )
+            .unwrap();
+        asset
+    };
+    let viewbox = fitted(vdtoolkit::FitTo::ViewBox);
+    assert_eq!(fitted(vdtoolkit::FitTo::Content).to_xml(), viewbox.to_xml());
+    // Centered artwork with padding is not noted as off-center either.
+    let padded = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="8"/></svg>"##;
+    let mut asset = vdtoolkit::convert(padded).unwrap();
+    asset
+        .to_icon(
+            vdtoolkit::IconKind::AdaptiveForeground,
+            vdtoolkit::Fit::contain(66.0),
+        )
+        .unwrap();
+    for asset in [&viewbox, &asset] {
+        assert!(
+            asset
+                .analysis
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code.as_str() != "VDT028")
+        );
+    }
+}
+
+#[test]
+fn cli_adaptive_fit_to_content_keeps_foreground_and_monochrome_aligned() {
+    let temp = tempfile::tempdir().unwrap();
+    // The monochrome layer adds a second bar to the right of the foreground's
+    // bar. Centering each on its own content would move the shared bar; one
+    // placement for both, centered on their union, keeps it in one place.
+    let foreground = temp.path().join("foreground.svg");
+    fs::write(
+        &foreground,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="50" width="20" height="10"/></svg>"##,
+    )
+    .unwrap();
+    let monochrome = temp.path().join("monochrome.svg");
+    fs::write(
+        &monochrome,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="50" width="20" height="10"/><rect x="70" y="50" width="20" height="10"/></svg>"##,
+    )
+    .unwrap();
+    let res = temp.path().join("res");
+    let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(["adaptive", "--foreground"])
+        .arg(&foreground)
+        .arg("--monochrome")
+        .arg(&monochrome)
+        .args([
+            "--background-color",
+            "#3DDC84",
+            "--fit",
+            "66",
+            "--fit-to",
+            "content",
+            "-o",
+        ])
+        .arg(&res)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // The union spans 10..90 × 50..60, so it scales by 66/80 into 21..87 ×
+    // 49.875..58.125, and the shared bar lands at 21..37.5.
+    let layer = |name: &str| {
+        path_numbers(
+            &fs::read_to_string(res.join(format!("drawable-anydpi/ic_launcher_{name}.xml")))
+                .unwrap(),
+        )
+    };
+    let (foreground, monochrome) = (layer("foreground"), layer("monochrome"));
+    let bar = [21.0, 49.875, 37.5, 49.875, 37.5, 58.125, 21.0, 58.125];
+    assert_all_close(&foreground[0], &bar);
+    assert_eq!(monochrome[0], foreground[0]);
+    assert_all_close(
+        &monochrome[1],
+        &[70.5, 49.875, 87.0, 49.875, 87.0, 58.125, 70.5, 58.125],
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("VDT028"), "{stderr}");
 }
 
 #[test]

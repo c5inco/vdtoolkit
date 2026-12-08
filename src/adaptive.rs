@@ -150,51 +150,98 @@ pub enum FitMode {
     Cover,
 }
 
+/// What a fit scales into its square and centers on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FitTo {
+    /// The SVG's viewBox, the frame a browser shows. Artwork drawn off-center
+    /// in its viewBox stays off-center on the canvas.
+    #[default]
+    #[serde(rename = "viewbox")]
+    ViewBox,
+    /// The painted content: its bounds, limited to the viewBox, are scaled
+    /// into the square and centered on the canvas. Paint past the viewBox
+    /// stays hidden, as it is in the SVG. Artwork with nothing painted falls
+    /// back to the viewBox.
+    Content,
+    /// A region in dp on the canvas where a [`FitTo::ViewBox`] fit of the
+    /// same size and mode places the artwork, scaled into the square and
+    /// centered instead of the viewBox. Pass the union of
+    /// [`Asset::content_region`](crate::Asset::content_region) of several
+    /// layers so they keep their alignment, as a foreground and its
+    /// monochrome version must.
+    Region(Bounds),
+}
+
 /// Where artwork is placed on an icon canvas: the centered square it is
-/// scaled to, and whether it fits inside that square or covers it.
+/// scaled to, whether it fits inside that square or covers it, and what is
+/// scaled into it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Fit {
     /// Edge length in dp of the centered square.
     pub size: f32,
     /// Whether the artwork fits inside the square or covers it.
     pub mode: FitMode,
+    /// What is scaled into the square and centered: the viewBox, by default,
+    /// or the painted content.
+    pub to: FitTo,
 }
 
 impl Fit {
-    /// Scale the whole source into a centered `size` dp square.
+    /// Scale the whole source viewBox into a centered `size` dp square.
     pub const fn contain(size: f32) -> Self {
         Self {
             size,
             mode: FitMode::Contain,
+            to: FitTo::ViewBox,
         }
     }
 
-    /// Scale the source until it covers a centered `size` dp square.
+    /// Scale the source viewBox until it covers a centered `size` dp square.
     pub const fn cover(size: f32) -> Self {
         Self {
             size,
             mode: FitMode::Cover,
+            to: FitTo::ViewBox,
         }
     }
 
     /// Uniform scale and the offsets that center the scaled source on a
     /// `canvas` dp square. Under [`FitMode::Cover`] the offsets are negative
     /// on the axis that overflows.
+    ///
+    /// A [`FitTo::Region`] is scaled into the square and centered instead
+    /// of the viewBox. [`FitTo::Content`] has to be resolved to a region
+    /// first, which takes the asset's content bounds; here it places the
+    /// viewBox.
     pub(crate) fn placement(
         self,
         viewport_width: f32,
         viewport_height: f32,
         canvas: f32,
     ) -> (f32, f32, f32) {
-        let extent = match self.mode {
-            FitMode::Contain => viewport_width.max(viewport_height),
-            FitMode::Cover => viewport_width.min(viewport_height),
+        let extent = |width: f32, height: f32| match self.mode {
+            FitMode::Contain => width.max(height),
+            FitMode::Cover => width.min(height),
         };
-        let scale = self.size / extent;
+        let scale = self.size / extent(viewport_width, viewport_height);
+        let dx = (canvas - viewport_width * scale) / 2.0;
+        let dy = (canvas - viewport_height * scale) / 2.0;
+        let FitTo::Region(region) = self.to else {
+            return (scale, dx, dy);
+        };
+        let extent = extent(region.right - region.left, region.bottom - region.top);
+        if !extent.is_finite() || extent <= 0.0 {
+            return (scale, dx, dy);
+        }
+        // Scale the region about its own center into the square, then move
+        // that center onto the canvas center.
+        let zoom = self.size / extent;
+        let center = canvas / 2.0;
         (
-            scale,
-            (canvas - viewport_width * scale) / 2.0,
-            (canvas - viewport_height * scale) / 2.0,
+            scale * zoom,
+            center + (dx - (region.left + region.right) / 2.0) * zoom,
+            center + (dy - (region.top + region.bottom) / 2.0) * zoom,
         )
     }
 

@@ -169,6 +169,56 @@ fn reads_a_studio_icon_with_an_inset_bitmap_and_a_color_reference() {
 }
 
 #[test]
+fn draws_a_zero_width_stroke_as_a_hairline() {
+    let temp = tempfile::tempdir().unwrap();
+    let res = temp.path().join("res");
+    let write = |path: &str, contents: &str| {
+        let path = res.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    };
+    write(
+        "mipmap-anydpi-v26/ic_launcher.xml",
+        r##"<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@android:color/white"/>
+            <foreground android:drawable="@drawable/line"/></adaptive-icon>"##,
+    );
+    // No strokeWidth: Android's default of 0 draws a one-pixel line.
+    write(
+        "drawable/line.xml",
+        r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:width="108dp" android:height="108dp"
+            android:viewportWidth="108" android:viewportHeight="108">
+            <path android:pathData="M54,0V108" android:strokeColor="#000000"/></vector>"##,
+    );
+    succeeds(
+        &[
+            "preview",
+            "--res",
+            "res",
+            "--size",
+            "144",
+            "-o",
+            "sheet.png",
+        ],
+        temp.path(),
+    );
+    let sheet = Pixmap::load_png(temp.path().join("sheet.png")).unwrap();
+    // The centre row of the circle tile, as in the Studio icon test above.
+    let (left, y) = (24 + 216 + 24, 24 + (216 - 144) / 2 + 72);
+    let darkest = (left + 60..left + 84)
+        .map(|x| sheet.pixel(x, y).unwrap().red())
+        .min()
+        .unwrap();
+    assert!(darkest < 128, "no line drawn: darkest red {darkest}");
+    // One pixel wide, not a stroke scaled with the layer.
+    let dark = (left + 60..left + 84)
+        .filter(|&x| sheet.pixel(x, y).unwrap().red() < 200)
+        .count();
+    assert!(dark <= 2, "{dark} dark pixels");
+}
+
+#[test]
 fn needs_a_foreground_and_a_background_unless_reading_res() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("logo.svg"), LOGO).unwrap();
@@ -311,6 +361,10 @@ fn refuses_references_that_leave_res_or_loop() {
     // A GIF at the density a device picks is refused, not passed over.
     write("mipmap-anydpi-v26/gif.xml", &icon("@mipmap/animated"));
     write("mipmap-xxxhdpi/animated.gif", "");
+    // So is a format preview cannot read at all, such as AVIF.
+    write("mipmap-anydpi-v26/avif.xml", &icon("@mipmap/modern"));
+    write("mipmap-xxxhdpi/modern.avif", "");
+    write("mipmap-mdpi/modern.png", "");
     write("mipmap-mdpi/animated.png", "");
     // A values file preview cannot parse, in a folder that outranks the one
     // declaring the color, may hold the color a device would use.
@@ -341,6 +395,7 @@ fn refuses_references_that_leave_res_or_loop() {
     for (name, expected) in [
         ("nulled", "cannot preview \"@null\""),
         ("gif", "GIF"),
+        ("avif", "a .avif layer is not supported"),
         ("lopsided", "scaled more along one axis"),
         ("probe", "cannot preview color"),
         ("escape", "cannot preview"),

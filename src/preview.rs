@@ -494,11 +494,6 @@ type Bounds = [f32; 4];
 
 const FULL_LAYER: Bounds = [0.0, 0.0, ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_SIZE];
 
-/// The files a launcher layer can be. A nine-patch, a GIF, and a BMP are
-/// found so they can be refused rather than passed over for another
-/// density's file.
-const LAYER_EXTENSIONS: &[&str] = &["xml", "9.png", "png", "webp", "jpg", "jpeg", "gif", "bmp"];
-
 /// How many references a color may pass through before it is a cycle.
 const MAX_COLOR_REFERENCES: usize = 16;
 
@@ -575,28 +570,48 @@ impl Resources {
     }
 
     /// The file a `@<kind>/<name>` reference resolves to: the folder a
-    /// high-density device would pick, any of the extensions given.
-    fn file(&self, kind: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
-        self.ranked_file(kind, name, extensions)
-            .map(|(_, path)| path)
+    /// high-density device would pick, whatever the file's extension, so a
+    /// format preview cannot draw is refused rather than passed over for
+    /// another density's file.
+    fn file(&self, kind: &str, name: &str) -> Option<PathBuf> {
+        self.ranked_file(kind, name, |_| true).map(|(_, path)| path)
     }
 
-    /// [`Resources::file`] with the rank of the folder it is in.
-    fn ranked_file(&self, kind: &str, name: &str, extensions: &[&str]) -> Option<(Rank, PathBuf)> {
+    /// [`Resources::file`] with the rank of the folder it is in, among files
+    /// whose extension `accept` takes. A value name may hold a dot, so the
+    /// extension is what follows `<name>.`.
+    fn ranked_file(
+        &self,
+        kind: &str,
+        name: &str,
+        accept: impl Fn(&str) -> bool,
+    ) -> Option<(Rank, PathBuf)> {
+        let prefix = format!("{name}.");
         let mut candidates: Vec<(Rank, PathBuf)> = Vec::new();
         for dir in &self.dirs {
             let Some(rank) = rank(dir, kind) else {
                 continue;
             };
-            for extension in extensions {
-                // Named in full: a value name may hold a dot, which
-                // with_extension would take for an extension.
-                let path = self.res.join(dir).join(format!("{name}.{extension}"));
-                if path.is_file() {
+            let Ok(entries) = std::fs::read_dir(self.res.join(dir)) else {
+                continue;
+            };
+            for entry in entries.filter_map(std::result::Result::ok) {
+                let path = entry.path();
+                let file_name = entry.file_name();
+                let Some(extension) = file_name
+                    .to_str()
+                    .and_then(|file_name| file_name.strip_prefix(&prefix))
+                else {
+                    continue;
+                };
+                if !extension.is_empty() && accept(extension) && path.is_file() {
                     candidates.push((rank, path));
                 }
             }
         }
+        // Sorted so a folder holding the name twice, which aapt refuses,
+        // still resolves the same way every run.
+        candidates.sort();
         candidates.into_iter().max_by_key(|(rank, _)| *rank)
     }
 
@@ -604,7 +619,7 @@ impl Resources {
         // The resource a recent device picks for the name, whatever it is.
         let found = ["mipmap", "drawable"]
             .iter()
-            .find_map(|kind| self.file(kind, name, LAYER_EXTENSIONS))
+            .find_map(|kind| self.file(kind, name))
             .ok_or_else(|| {
                 // Folders with qualifiers preview does not model, such as
                 // port or ldltr, are passed over; name any that hold it.
@@ -783,23 +798,34 @@ impl Resources {
                      @color resource or a color"
                 ))
             })?;
-        let path = self.file(kind, name, LAYER_EXTENSIONS).ok_or_else(|| {
+        let path = self.file(kind, name).ok_or_else(|| {
             Error::InvalidInput(format!(
                 "{reference} does not resolve to a file in {}/{kind}*/",
                 self.res.display()
             ))
         })?;
         let in_this = |error| in_file(&path, reference, error);
-        let file_name = path.to_string_lossy();
-        if [".9.png", ".gif", ".bmp"]
-            .iter()
-            .any(|suffix| file_name.ends_with(suffix))
-        {
-            return Err(in_this(Error::InvalidInput(
-                "a nine-patch, GIF, or BMP layer is not supported by preview".to_owned(),
-            )));
+        // The file is <name>.<extension>, as Resources::file found it.
+        let extension = path
+            .file_name()
+            .and_then(|file_name| file_name.to_str())
+            .and_then(|file_name| file_name.strip_prefix(&format!("{name}.")))
+            .unwrap_or_default()
+            .to_owned();
+        match extension.as_str() {
+            "xml" | "png" | "webp" | "jpg" | "jpeg" => {}
+            "9.png" | "gif" | "bmp" => {
+                return Err(in_this(Error::InvalidInput(
+                    "a nine-patch, GIF, or BMP layer is not supported by preview".to_owned(),
+                )));
+            }
+            other => {
+                return Err(in_this(Error::InvalidInput(format!(
+                    "a .{other} layer is not supported by preview"
+                ))));
+            }
         }
-        if path.extension().is_some_and(|ext| ext == "xml") {
+        if extension == "xml" {
             let text = read(&path)?;
             let document = roxmltree::Document::parse(&text).map_err(|e| in_this(e.into()))?;
             self.element(document.root_element(), depth, bounds)
@@ -862,11 +888,11 @@ impl Resources {
                     // A color state list in a color folder is the same
                     // resource; when its folder ranks higher it is the one a
                     // device reads, and preview cannot read it.
-                    let list =
-                        self.ranked_file("color", name, &["xml"])
-                            .filter(|(list_rank, _)| {
-                                declared.is_none_or(|(rank, _)| list_rank >= rank)
-                            });
+                    let list = self
+                        .ranked_file("color", name, |extension| extension == "xml")
+                        .filter(|(list_rank, _)| {
+                            declared.is_none_or(|(rank, _)| list_rank >= rank)
+                        });
                     if let Some((_, list)) = list {
                         return Err(Error::InvalidInput(format!(
                             "@color/{name} is the color state list {}, which preview cannot \

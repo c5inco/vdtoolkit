@@ -201,8 +201,8 @@ fn path(node: Node, color: &ColorResolver) -> Result<VectorPath> {
         fill,
         fill_alpha: optional(node, "fillAlpha", 1.0)? * fill_color_alpha,
         fill_rule: fill_rule(node)?,
-        // Android strokes nothing when the width is zero.
-        stroke: stroke.filter(|_| stroke_width > 0.0),
+        // A zero width is a one-pixel hairline, as Skia draws it on Android.
+        stroke,
         stroke_alpha: optional(node, "strokeAlpha", 1.0)? * stroke_color_alpha,
         stroke_width,
         stroke_cap: match node.attribute((ANDROID, "strokeLineCap")) {

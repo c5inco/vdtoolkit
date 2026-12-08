@@ -54,13 +54,13 @@ base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
 (dir=$(mktemp -d) && cd "$dir" &&
   curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256" &&
   shasum -a 256 -c "$name.tar.gz.sha256" &&  # Linux: sha256sum -c
-  tar -xzf "$name.tar.gz" &&
+  tar -xzf "$name.tar.gz" && "$name/vdt" --version &&
   mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt)
 ```
 
-If the installed binary will not start, for example with `GLIBC_... not found`
-on an older Linux, delete `~/.local/bin/vdt` so it cannot shadow another
-install, and build from source as below instead.
+If the extracted binary will not start, for example with `GLIBC_... not found`
+on an older Linux, the chain stops before installing it: build from source as
+below instead.
 
 On Windows, hash the `.tar.gz` archive with `Get-FileHash -Algorithm SHA256`
 and compare it to the digest in the `.sha256` file. Extract only if they
@@ -82,7 +82,7 @@ to their shell profile; do not edit the profile yourself.
 ## Reading reports
 
 `--format json` prints an array with one entry per file, even for one file:
-use `jq '.[0].diagnostics'` or `jq '.[] | ...'`, not `jq '.diagnostics'`.
+use `jq '.[0].diagnostics'` or `jq '.[].diagnostics'`, not `jq '.diagnostics'`.
 
 To check that a foreground or notification icon is centred, read
 `metrics.content_bounds` in the `vdt inspect --as ...` report. (A background
@@ -100,8 +100,9 @@ and artwork that crosses the SVG's viewBox, before calling it centred.
 For an adaptive foreground, `VDT019` also says how far the painted content
 reaches from the centre. For an SVG its suggestion names a `--fit` that should
 keep it inside the safe zone; inspect again with that fit before generating.
-A PNG or WebP layer is never scaled, so its artwork has to be redrawn smaller
-on the same canvas.
+A PNG or WebP layer is never scaled or moved, so its artwork has to be
+redrawn on the same canvas: closer to the centre, smaller, or both. Then
+inspect again.
 
 ## Rules
 

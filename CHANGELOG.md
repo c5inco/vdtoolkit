@@ -6,6 +6,31 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A fitted adaptive layer or notification icon no longer shows paint that
+  reaches past the SVG's viewport, such as a stroke or a round cap that crosses
+  its edge. The viewport is the SVG's width and height, or its viewBox when it
+  declares no size. A browser clips the SVG there, and `convert` and `compose`
+  keep the clip because Android and Compose clip at the viewport, but a fit
+  that placed
+  the viewport inside a larger canvas revealed that paint. When the layer would
+  show it, the fit now adds a `<clip-path>` of the placed viewport, so the
+  drawable matches the SVG and `VDT019` measures what Android paints. The
+  overflow is measured from the geometry, so artwork that stays inside its
+  viewport is written as before, and so is artwork whose own clips keep the
+  overflow out. The artwork's clips are measured by their boxes, so a clip
+  that is not a rectangle can still let the fit add one it did not need. The
+  added clip is counted in `clip_paths` and `path_commands`, and it needs API
+  24 when the artwork has a clip of its own. In a `--legacy` icon over a solid
+  background, the clip folds into the keyline circle, so the icon keeps the
+  single clip API 21 draws. Over any other background, a clipped foreground
+  makes the legacy icon need API 24, which writes lossless WebP fallbacks. A
+  background fitted inside the layer no longer fills it with paint from past
+  its viewport, so `VDT020` can now report the gaps that leaves.
+  `content_bounds` keep their meaning: painted bounds limited to the viewport,
+  which is now also what the fitted drawable paints.
+
 ### Changed
 
 - The `VDT011` normalization note names what vdt rewrites, such as `<rect>`,

@@ -67,7 +67,9 @@ impl Asset {
     /// paint every pixel of the layer gets `VDT020`, and an adaptive
     /// background that [`FitMode::Cover`] scaled past the edges of the layer
     /// gets `VDT023` naming how much the layer cropped. None of these change
-    /// the compatibility or the minimum API.
+    /// the compatibility or the minimum API, but the fit can: it clips paint
+    /// past the source viewport, which needs API 24 beside a clip of the
+    /// artwork's own.
     pub fn to_icon(&mut self, kind: IconKind, fit: Fit) -> Result<()> {
         match kind {
             IconKind::Notification => {

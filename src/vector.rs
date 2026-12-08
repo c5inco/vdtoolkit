@@ -1485,7 +1485,7 @@ const MINIMUM_GROUP_SCALE: f32 = 0.001;
 /// Whether a path-level number survives XML serialization as nonzero. Path
 /// alphas and stroke widths are floats in Android, so the writer's own
 /// formatting is the only quantization that applies.
-fn serializes_nonzero(value: f32) -> bool {
+pub(crate) fn serializes_nonzero(value: f32) -> bool {
     crate::xml::number(value) != "0"
 }
 

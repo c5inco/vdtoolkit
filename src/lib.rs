@@ -213,8 +213,10 @@ impl Asset {
     /// inside the area no launcher mask hides. Use [`Fit::cover`] for a
     /// background, which must paint every pixel: non-square artwork then fills
     /// the layer and the layer crops what overflows. Rendering is unchanged
-    /// apart from placement and that cropping, so the compatibility and
-    /// minimum API are preserved.
+    /// apart from placement and that cropping, so the compatibility is
+    /// preserved. Paint past the source viewport stays hidden, as it is in a
+    /// browser: when the layer would show it, the fit adds a clip to the
+    /// viewport, which needs API 24 if the artwork has clips of its own.
     pub fn fit_adaptive_layer(&mut self, fit: Fit) -> Result<()> {
         if !(fit.size > 0.0 && fit.size <= adaptive::ADAPTIVE_ICON_SIZE) {
             return Err(Error::InvalidInput(format!(
@@ -236,7 +238,10 @@ impl Asset {
     /// alone and tints it with the system color, so color in the source cannot
     /// survive. Use [`NOTIFICATION_ICON_SIZE`] as the fit for artwork that
     /// already carries its own padding, such as a Material system icon, and
-    /// [`NOTIFICATION_ICON_LIVE_AREA`] for artwork drawn edge to edge.
+    /// [`NOTIFICATION_ICON_LIVE_AREA`] for artwork drawn edge to edge. Paint
+    /// past the source viewport stays hidden, as it is in a browser: when the
+    /// canvas would show it, the fit adds a clip to the viewport, which needs
+    /// API 24 if the artwork has clips of its own.
     pub fn to_notification_icon(&mut self, fit: Fit) -> Result<Flattening> {
         if !(fit.size > 0.0 && fit.size <= notification::NOTIFICATION_ICON_SIZE) {
             return Err(Error::InvalidInput(format!(
@@ -249,7 +254,7 @@ impl Asset {
             notification::whiten(&mut self.drawable, std::mem::take(&mut self.whitening));
         self.fit_canvas(notification::NOTIFICATION_ICON_SIZE, fit);
         // Flattening a gradient to solid white can lower the minimum API, and
-        // the fit never raises it.
+        // only the clip the fit can add raises it.
         self.analysis.minimum_api = self
             .analysis
             .minimum_api
@@ -271,7 +276,7 @@ impl Asset {
         let metrics = &self.analysis.metrics;
         let (scale, dx, dy) =
             fit.placement(metrics.viewport_width, metrics.viewport_height, canvas);
-        adaptive::fit_square(&mut self.drawable, canvas, fit);
+        let clipped = adaptive::fit_square(&mut self.drawable, canvas, fit);
         // The canvas replaces the source size, so a large-dimensions warning
         // about the source no longer describes the output.
         self.analysis.diagnostics.retain(|diagnostic| {
@@ -282,11 +287,34 @@ impl Asset {
         metrics.height = canvas;
         metrics.viewport_width = canvas;
         metrics.viewport_height = canvas;
+        if clipped {
+            metrics.clip_paths += 1;
+            metrics.path_commands += 5;
+        }
         if let Some(bounds) = &mut metrics.content_bounds {
             bounds.left = bounds.left * scale + dx;
             bounds.top = bounds.top * scale + dy;
             bounds.right = bounds.right * scale + dx;
             bounds.bottom = bounds.bottom * scale + dy;
+        }
+        // A clip beside the artwork's own clips needs API 24 in a drawable,
+        // and the note names it even when a gradient already needs API 24.
+        // The fit never lowers the level, so a draw-target asset, which needs
+        // API 29 for a blend mode or none at all, keeps its own.
+        let level = self.drawable.minimum_api();
+        if clipped
+            && self
+                .analysis
+                .minimum_api
+                .is_some_and(|current| level >= current)
+        {
+            self.analysis.minimum_api = Some(level);
+            self.analysis.diagnostics.retain(|diagnostic| {
+                diagnostic.code.as_str() != DiagnosticCode::ApiLevelRequirement.as_str()
+            });
+            self.analysis
+                .diagnostics
+                .extend(vector::api_level_note(&self.drawable));
         }
     }
 
@@ -364,14 +392,21 @@ impl Asset {
     /// first.
     ///
     /// The result needs API 24 when a layer uses gradients, even-odd fills, or
-    /// clip paths of its own. [`Asset::to_webp`] renders a lossless fallback
-    /// for earlier devices.
+    /// clip paths of its own, including the clip a fit gives a foreground
+    /// whose paint reaches past its viewport, unless the background is one
+    /// solid color. [`Asset::to_webp`] renders a lossless fallback for
+    /// earlier devices.
     pub fn legacy_launcher_icon(background: &Asset, foreground: &Asset) -> Asset {
         let (scale, offset) = adaptive::legacy_mapping();
-        let mut asset = Self::synthesized(
-            adaptive::legacy_icon(&background.drawable, &foreground.drawable),
-            &[background, foreground],
-        );
+        let (drawable, folded) = adaptive::legacy_icon(&background.drawable, &foreground.drawable);
+        let mut asset = Self::synthesized(drawable, &[background, foreground]);
+        // A foreground's fit clip folded into the keyline is one clip fewer,
+        // with commands of its own.
+        if let Some(change) = folded {
+            let metrics = &mut asset.analysis.metrics;
+            metrics.clip_paths -= 1;
+            metrics.path_commands = metrics.path_commands.saturating_add_signed(change);
+        }
         if let Some(bounds) = &mut asset.analysis.metrics.content_bounds {
             let map = |value: f32| (value * scale + offset).clamp(0.0, adaptive::LEGACY_ICON_SIZE);
             *bounds = Bounds {

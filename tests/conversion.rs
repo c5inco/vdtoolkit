@@ -2240,6 +2240,309 @@ fn measures_how_far_a_foreground_reaches_from_the_centre() {
 }
 
 #[test]
+fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
+    // A browser clips an SVG at its viewBox, so paint past it never shows;
+    // a fit that puts the viewBox inside a larger layer must not reveal it.
+    let fitted = |content: &str, view_box: &str, fit: f32| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}">{content}</svg>"#
+        );
+        let mut asset = vdtoolkit::convert(svg.as_bytes()).unwrap();
+        asset
+            .to_icon(
+                vdtoolkit::IconKind::AdaptiveForeground,
+                vdtoolkit::Fit::contain(fit),
+            )
+            .unwrap();
+        asset
+    };
+    // The first painted column and row at `pixels` per 108dp edge.
+    let first_painted = |asset: &vdtoolkit::Asset, pixels: usize| {
+        let rgba = asset.render_rgba(pixels as u32, pixels as u32).unwrap();
+        let painted: Vec<(usize, usize)> = (0..pixels * pixels)
+            .filter(|index| rgba[index * 4 + 3] > 0)
+            .map(|index| (index % pixels, index / pixels))
+            .collect();
+        (
+            painted.iter().map(|&(x, _)| x).min().unwrap(),
+            painted.iter().map(|&(_, y)| y).min().unwrap(),
+        )
+    };
+    let view_box = "30 27.5 50 50";
+
+    // At 52dp the viewBox lands on 28..80dp of the layer. The stroke's top
+    // sits at y=27, half a unit above the viewBox.
+    let circle = fitted(
+        r##"<circle cx="71" cy="33" r="4.5" stroke-width="3" stroke="#000" fill="none"/>"##,
+        view_box,
+        52.0,
+    );
+    assert_eq!(first_painted(&circle, 108).1, 28);
+    // A round cap reaches x=29, one unit left of the viewBox.
+    let cap = fitted(
+        r##"<path d="M31 60H50" stroke="#000" stroke-width="4" stroke-linecap="round"/>"##,
+        view_box,
+        52.0,
+    );
+    assert_eq!(first_painted(&cap, 108).0, 28);
+    // Overflow of a fifth of a dp still paints most of a pixel at 4px per
+    // dp, where the viewBox starts at pixel 108.
+    let shallow = fitted(
+        r##"<rect x="-0.4" y="40" width="20" height="20" fill="#000"/>"##,
+        "0 0 108 108",
+        54.0,
+    );
+    assert_eq!(first_painted(&shallow, 432).0, 108);
+    // A fit that leaves a strip narrower than a pixel still shows paint
+    // there, so it still takes the clip.
+    let bleed = r##"<rect x="-10" y="-10" width="128" height="128" fill="#000"/>"##;
+    let narrow = fitted(bleed, "0 0 108 108", 107.8);
+    assert_eq!(narrow.analysis.metrics.clip_paths, 1);
+    // At 10px per dp the viewBox starts at pixel 1.
+    assert_eq!(first_painted(&narrow, 1080), (1, 1));
+    // Paint is measured, not sampled: the gradient paints only a tenth of a
+    // dp at 26.5dp, between the pixel centres of a 432px render, but its
+    // shape crosses the edge, so it takes the clip. A tiny fit costs no more
+    // than a large one.
+    let band = r##"<defs><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="-2" x2="0">
+        <stop offset="0.45" stop-opacity="0"/><stop offset="0.5"/><stop offset="0.55" stop-opacity="0"/>
+        </linearGradient></defs><rect x="-2" y="40" width="22" height="20" fill="url(#b)"/>"##;
+    assert_eq!(
+        fitted(band, "0 0 108 108", 54.0)
+            .analysis
+            .metrics
+            .clip_paths,
+        1
+    );
+    assert_eq!(
+        fitted(
+            r##"<rect x="-1e5" y="-1e5" width="2e5" height="2e5" fill="#000"/>"##,
+            "0 0 108 108",
+            0.005
+        )
+        .analysis
+        .metrics
+        .clip_paths,
+        1
+    );
+    // Paint past the canvas is hidden by the canvas, so a sliver of it
+    // beside the viewBox needs no clip.
+    let sliver = fitted(
+        r##"<rect x="-0.24" y="40" width="0.13" height="20" fill="#000"/>
+        <rect x="10" y="10" width="20" height="20" fill="#000"/>"##,
+        "0 0 108 108",
+        107.8,
+    );
+    assert_eq!(sliver.analysis.metrics.clip_paths, 0);
+    // Nor does paint that ends exactly at the canvas edge.
+    let touching = fitted(
+        r##"<rect x="-64" y="40" width="10" height="20" fill="#000"/>
+        <rect x="10" y="10" width="20" height="20" fill="#000"/>"##,
+        "0 0 108 108",
+        54.0,
+    );
+    assert_eq!(touching.analysis.metrics.clip_paths, 0);
+    // A background letterboxed inside the layer used to fill it with paint
+    // from past its viewport; clipped, it leaves the gaps VDT020 reports.
+    let mut letterboxed = vdtoolkit::convert(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24">
+        <rect x="-40" y="-40" width="128" height="104" fill="#000"/></svg>"##,
+    )
+    .unwrap();
+    letterboxed
+        .to_icon(
+            vdtoolkit::IconKind::AdaptiveBackground,
+            vdtoolkit::Fit::contain(108.0),
+        )
+        .unwrap();
+    assert!(
+        letterboxed
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "VDT020")
+    );
+    // A dash's square cap reaches past the viewBox where the solid stroke,
+    // beveled at the corner, would not, so dashes are measured as drawn.
+    let mut dashed = vdtoolkit::convert_draw(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
+        <path d="M20 24L40 4L60 24" fill="none" stroke="#000" stroke-width="10"
+            stroke-linejoin="bevel" stroke-linecap="square" stroke-dasharray="27 100"/></svg>"##,
+    )
+    .unwrap();
+    dashed
+        .fit_adaptive_layer(vdtoolkit::Fit::contain(52.0))
+        .unwrap();
+    assert_eq!(dashed.analysis.metrics.clip_paths, 1);
+    assert_eq!(first_painted(&dashed, 108).1, 28);
+    // A cover fit below the canvas insets only the shorter side: at 72dp a
+    // 2:1 viewBox spans the whole width and rows 18..90, so paint above it
+    // is clipped at row 18 while the canvas crops the sides.
+    let cover = {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24">
+            <rect x="-4" y="-2" width="56" height="10" fill="#000"/></svg>"##;
+        let mut asset = vdtoolkit::convert(svg).unwrap();
+        asset
+            .fit_adaptive_layer(vdtoolkit::Fit::cover(72.0))
+            .unwrap();
+        asset
+    };
+    assert_eq!(cover.analysis.metrics.clip_paths, 1);
+    assert_eq!(first_painted(&cover, 108), (0, 18));
+    // Over a solid background the legacy icon folds the foreground's clip
+    // into its keyline circle, so it keeps the single clip API 21 draws.
+    let background = vdtoolkit::Asset::solid_adaptive_layer("#3DDC84").unwrap();
+    let legacy = vdtoolkit::Asset::legacy_launcher_icon(&background, &circle);
+    assert_eq!(legacy.analysis.minimum_api, Some(21));
+    assert_eq!(legacy.to_xml().matches("<clip-path").count(), 1);
+    assert_eq!(legacy.analysis.metrics.clip_paths, 1);
+    let written = |xml: &str| {
+        xml.split("android:pathData=\"")
+            .skip(1)
+            .map(|rest| {
+                rest[..rest.find('"').unwrap()]
+                    .chars()
+                    .filter(char::is_ascii_alphabetic)
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    assert_eq!(
+        legacy.analysis.metrics.path_commands,
+        written(&legacy.to_xml())
+    );
+    // Both Kotlin writers need a clip before everything it scopes, which the
+    // fold keeps by putting the clip and the foreground in a group.
+    assert!(legacy.to_kotlin("Legacy", None).contains("clipPathData"));
+    assert!(legacy.to_draw_kotlin("Legacy", None).contains("clipPath"));
+    // The fold's group is counted with the layers' own.
+    assert_eq!(
+        legacy.analysis.metrics.groups,
+        background.analysis.metrics.groups + circle.analysis.metrics.groups + 1
+    );
+    // Over a background of more than one color the keyline must clip both
+    // layers, so the foreground's clip is a second one, which needs API 24.
+    let mut striped = vdtoolkit::convert(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2">
+        <rect width="1" height="2" fill="#000"/><rect x="1" width="1" height="2" fill="#fff"/></svg>"##,
+    )
+    .unwrap();
+    striped
+        .fit_adaptive_layer(vdtoolkit::Fit::cover(108.0))
+        .unwrap();
+    let legacy = vdtoolkit::Asset::legacy_launcher_icon(&striped, &circle);
+    assert_eq!(legacy.analysis.minimum_api, Some(24));
+    // A notification icon fitted inside its canvas keeps the clip too: at
+    // 20dp the viewBox lands on 2..22dp, pixels 8..88 at 4px per dp.
+    let mut notification = vdtoolkit::convert(
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">{bleed}</svg>"#)
+            .as_bytes(),
+    )
+    .unwrap();
+    notification
+        .to_icon(
+            vdtoolkit::IconKind::Notification,
+            vdtoolkit::Fit::contain(20.0),
+        )
+        .unwrap();
+    assert_eq!(first_painted(&notification, 96), (8, 8));
+
+    // A clip of the artwork's own that already hides the overflow needs no
+    // second one, so the layer keeps API 21, and transparent paint across
+    // the edge does not count.
+    let clip = |rect: &str| {
+        format!(
+            r##"<defs><clipPath id="c"><rect {rect}/></clipPath></defs>
+            <g clip-path="url(#c)"><circle cx="30" cy="50" r="6" fill="#000"/></g>
+            <rect x="25" y="70" width="10" height="5" fill="#000" fill-opacity="0"/>"##
+        )
+    };
+    let hidden = fitted(
+        &clip(r#"x="30" y="27.5" width="50" height="50""#),
+        view_box,
+        52.0,
+    );
+    assert_eq!(hidden.analysis.metrics.clip_paths, 1);
+    assert_eq!(hidden.analysis.minimum_api, Some(21));
+    // The same holds when the overflow is one subpath of a path whose other
+    // subpath stays inside.
+    let subpath = fitted(
+        r##"<defs><clipPath id="c"><rect x="-20" width="120" height="50"/></clipPath></defs>
+        <path clip-path="url(#c)" d="M10 10H20V20H10Z M-20 60H-10V70H-20Z" fill="#000"/>"##,
+        "0 0 100 100",
+        52.0,
+    );
+    assert_eq!(subpath.analysis.metrics.clip_paths, 1);
+    assert_eq!(subpath.analysis.minimum_api, Some(21));
+    // Clipped paint is what VDT019 measures. At 66dp the middle of the top
+    // edge is 33dp from the centre, inside the safe zone, but the dot over it
+    // reaches 35.75dp until the viewBox clips it.
+    let dot = fitted(
+        r##"<circle cx="12" cy="0" r="1" fill="#000"/>"##,
+        "0 0 24 24",
+        66.0,
+    );
+    assert!(
+        dot.analysis
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code.as_str() != "VDT019"),
+        "{:?}",
+        dot.analysis.diagnostics
+    );
+    // One that does not hide it, and cuts the circle at its centre instead,
+    // takes the viewBox clip beside it, which keeps both cuts. Two clips need
+    // API 24, which the fit reports.
+    let cut = clip(r#"x="20" y="27.5" width="60" height="22.5""#);
+    let shown = fitted(&cut, view_box, 52.0);
+    assert_eq!(first_painted(&shown, 108).0, 28);
+    let rgba = shown.render_rgba(108, 108).unwrap();
+    let last_row = (0..108 * 108)
+        .filter(|index| rgba[index * 4 + 3] > 0)
+        .map(|index| index / 108)
+        .max();
+    assert_eq!(last_row, Some(51));
+    assert_eq!(shown.to_xml().matches("<clip-path").count(), 2);
+    assert_eq!(shown.analysis.metrics.clip_paths, 2);
+    let source =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}">{cut}</svg>"#);
+    let unfitted = vdtoolkit::convert(source.as_bytes()).unwrap();
+    assert_eq!(
+        shown.analysis.metrics.path_commands,
+        unfitted.analysis.metrics.path_commands + 5
+    );
+    // The viewBox clip goes beside the artwork's own clip, with no group
+    // around the artwork, so the groups counted are the groups written.
+    assert_eq!(
+        shown.analysis.metrics.groups,
+        unfitted.analysis.metrics.groups
+    );
+    assert_eq!(
+        shown.to_xml().matches("<group").count(),
+        unfitted.to_xml().matches("<group").count()
+    );
+    assert_eq!(shown.analysis.minimum_api, Some(24));
+    assert!(
+        shown
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "VDT004")
+    );
+    // A notification icon fitted inside its canvas takes the same clip, and
+    // the same API.
+    let mut notification = vdtoolkit::convert(source.as_bytes()).unwrap();
+    notification
+        .to_icon(
+            vdtoolkit::IconKind::Notification,
+            vdtoolkit::Fit::contain(20.0),
+        )
+        .unwrap();
+    assert_eq!(notification.analysis.metrics.clip_paths, 2);
+    assert_eq!(notification.analysis.minimum_api, Some(24));
+}
+
+#[test]
 fn detects_backgrounds_that_do_not_fill_the_layer() {
     let fitted = |svg: &str| {
         let mut asset = vdtoolkit::convert(svg.as_bytes()).unwrap();

@@ -111,17 +111,16 @@ always includes it. Do not pass `--strict` unless asked. To pass `--strict`,
 flatten the listed elements and attributes into plain paths with inline paint
 in the design tool, for example with its flatten or outline export options.
 For missing `width` and `height`, which `--size` and `--fit` do not clear, set
-`width` and `height` on the root `<svg>` to the size the drawable should have:
-the viewBox size, or 24 on the longer side, keeping the aspect ratio, when the
-viewBox is larger than 200, which is what `convert` uses without a size. When
-that differs from the viewBox, any gradient is then listed as transformed. A
-gradient is transformed when anything maps its coordinates:
-`gradientTransform`, the default `objectBoundingBox` units, a transform on the
-path or its groups, or a viewBox other than `0 0 width height`. Removing that
-mapping by hand means recomputing the gradient's coordinates, which is hard to
-do without changing how it looks, and an elliptical radial gradient cannot be
-made circular at all. For a listed gradient, ask the user, or convert without
-`--strict`.
+them on the root `<svg>` to the viewBox size, and pass `--size` for a smaller
+drawable, such as `--size 24`, which `convert` uses on its own when the
+viewBox is larger than 200. Declaring a different size scales the drawing,
+which can make a gradient count as transformed. A gradient is transformed when
+anything maps its coordinates: `gradientTransform`, the default
+`objectBoundingBox` units, a transform on the path or its groups, or a viewBox
+other than `0 0 width height`. Removing that mapping by hand means recomputing
+the gradient's coordinates, which is hard to do without changing how it looks,
+and an elliptical radial gradient cannot be made circular at all. For a listed
+gradient, ask the user, or convert without `--strict`.
 
 ## VDT012: unsupported stroke transform
 

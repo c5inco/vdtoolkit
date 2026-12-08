@@ -85,7 +85,7 @@ vdt notification icons/ --fit 20 -o res/drawable-anydpi/
 | --- | --- |
 | `--fit <dp>` | Centered square that artwork is scaled to fit on the 24dp canvas (default `24`; use `20` for edge-to-edge artwork to leave 2dp system-icon padding). |
 | `--optimize` | Shorten numbers and path data after fitting. |
-| `--strict` | Reject input that needs normalization. |
+| `--strict` | Reject input that needs normalization or approximation. |
 
 | Code | Meaning |
 | --- | --- |

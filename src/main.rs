@@ -73,7 +73,8 @@ struct ConvertArgs {
     /// and height, or 24 for an SVG with only a viewBox larger than 200.
     #[arg(long, value_name = "DP")]
     size: Option<f32>,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
@@ -107,7 +108,8 @@ struct ComposeArgs {
     /// Shorten numbers where it cannot change rendering, as `optimize` does.
     #[arg(long)]
     optimize: bool,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs Compose cannot draw exactly.
@@ -137,7 +139,8 @@ struct NotificationArgs {
     /// Shorten numbers where it cannot change rendering, as `optimize` does.
     #[arg(long)]
     optimize: bool,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
@@ -219,7 +222,8 @@ struct AdaptiveArgs {
     /// Android `res/` directory to write into.
     #[arg(short, long, value_name = "RES_DIR")]
     output: PathBuf,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
@@ -253,7 +257,8 @@ struct ReportArgs {
     /// `--as adaptive-background`. Defaults to what `adaptive` uses: `cover`.
     #[arg(long, value_enum, value_name = "MODE", requires = "as_kind")]
     background_fit: Option<FitModeArg>,
-    /// Treat safe normalization as incompatible.
+    /// Treat safe normalization and approximation, even with
+    /// --allow-approximate, as incompatible.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.

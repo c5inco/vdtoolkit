@@ -60,6 +60,11 @@ pub(crate) fn read_node(root: Node, color: &ColorResolver) -> Result<VectorDrawa
         ));
     }
     let mut children = nodes(root, color, 0)?;
+    check_strokes(
+        &children,
+        tiny_skia::Transform::identity(),
+        viewport_width == viewport_height,
+    )?;
     let alpha = optional(root, "alpha", 1.0)?;
     if alpha != 1.0 {
         let mut group = VectorGroup::new(children);
@@ -114,6 +119,45 @@ fn nodes(parent: Node, color: &ColorResolver, depth: usize) -> Result<Vec<Vector
         }
     }
     Ok(out)
+}
+
+/// Refuse a stroke that is scaled more along one axis than the other: by
+/// groups, or by a viewport that is not square, which the drawable stretches
+/// over its square layer. Android strokes it at one width, the smaller
+/// viewport scale times what the groups do to area, where the renderer would
+/// stretch the stroke with the path.
+fn check_strokes(
+    nodes: &[VectorNode],
+    transform: tiny_skia::Transform,
+    square_viewport: bool,
+) -> Result<()> {
+    for node in nodes {
+        match node {
+            VectorNode::Group(group) => check_strokes(
+                &group.children,
+                transform.pre_concat(group.transform()),
+                square_viewport,
+            )?,
+            VectorNode::Path(path) if path.stroke.is_some() => {
+                let x = transform.sx.hypot(transform.ky);
+                let y = transform.kx.hypot(transform.sy);
+                let skew = transform.sx * transform.kx + transform.ky * transform.sy;
+                let tolerance = 1e-3 * x.max(y);
+                if !square_viewport
+                    || (x - y).abs() > tolerance
+                    || skew.abs() > tolerance * x.max(y)
+                {
+                    return Err(Error::InvalidInput(
+                        "a stroke is scaled more along one axis than the other, which preview \
+                         cannot draw as Android does"
+                            .to_owned(),
+                    ));
+                }
+            }
+            VectorNode::Path(_) | VectorNode::ClipPath(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn fill_rule(node: Node) -> Result<FillRule> {
@@ -400,6 +444,28 @@ mod tests {
             <path style="@style/Mark" android:pathData="M0,0H24V24Z"/></vector>"##;
         let error = read(styled, &literal).unwrap_err().to_string();
         assert!(error.contains("style"), "{error}");
+    }
+
+    #[test]
+    fn refuses_a_stroke_under_a_non_uniform_scale() {
+        let vector = |viewport: &str, group: &str| {
+            format!(
+                r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+                {viewport}><group {group}><path android:pathData="M0,0V12"
+                android:strokeColor="#000" android:strokeWidth="1"/></group></vector>"##
+            )
+        };
+        let square = r#"android:viewportWidth="24" android:viewportHeight="24""#;
+        let wide = r#"android:viewportWidth="48" android:viewportHeight="24""#;
+        assert!(read(&vector(square, r#"android:scaleX="2""#), &literal).is_err());
+        assert!(read(&vector(wide, ""), &literal).is_err());
+        // Rotated or scaled evenly, the stroke keeps one width.
+        let even = r#"android:scaleX="2" android:scaleY="2" android:rotation="30""#;
+        assert!(read(&vector(square, even), &literal).is_ok());
+        // Android scales the stroke by the smaller viewport scale whatever
+        // the groups do, so a group that evens out the geometry of a wide
+        // viewport still strokes thinner there than the renderer would.
+        assert!(read(&vector(wide, r#"android:scaleX="2""#), &literal).is_err());
     }
 
     #[test]

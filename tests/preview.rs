@@ -242,6 +242,33 @@ fn refuses_references_that_leave_res_or_loop() {
         "color-v31/brand.xml",
         r#"<selector xmlns:android="http://schemas.android.com/apk/res/android"/>"#,
     );
+    // A state list that a values-v35 literal outranks is never read.
+    write("mipmap-anydpi-v26/outranked.xml", &icon("@color/accent"));
+    write(
+        "values-v35/colors.xml",
+        r#"<resources><color name="accent">#00FF00</color></resources>"#,
+    );
+    write(
+        "color/accent.xml",
+        r#"<selector xmlns:android="http://schemas.android.com/apk/res/android"/>"#,
+    );
+    assert!(
+        vdt(
+            &[
+                "preview",
+                "--res",
+                "res",
+                "--name",
+                "outranked",
+                "-o",
+                "a.png"
+            ],
+            temp.path()
+        )
+        .status
+        .success()
+    );
+    fs::remove_file(temp.path().join("a.png")).unwrap();
     for (name, expected) in [
         ("escape", "cannot preview"),
         ("loop", "nest more than"),

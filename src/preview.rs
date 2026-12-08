@@ -308,6 +308,9 @@ impl AdaptiveIcon {
                 );
             }
             _ => {
+                // AdaptiveIconDrawable composites its layers onto opaque
+                // black, which shows through a translucent background.
+                pixmap.fill(sk::Color::BLACK);
                 self.background.draw(&mut pixmap, transform);
                 self.foreground.draw(&mut pixmap, transform);
             }
@@ -468,7 +471,7 @@ struct Resources {
     dirs: Vec<String>,
     /// Raw `<color>` values by name, each from the most specific values
     /// folder a recent phone in a light theme reads.
-    colors: HashMap<String, String>,
+    colors: HashMap<String, (Rank, String)>,
 }
 
 /// Left, top, right, and bottom edges in dp on the 108dp layer.
@@ -506,9 +509,9 @@ impl Resources {
             .filter_map(|dir| Some((rank(dir, "values")?, dir)))
             .collect();
         values.sort_by_key(|(rank, dir)| (std::cmp::Reverse(*rank), dir.as_str()));
-        let values = values.into_iter().map(|(_, dir)| dir);
+
         let mut colors = HashMap::new();
-        for dir in values {
+        for (rank, dir) in values {
             let Ok(files) = std::fs::read_dir(res.join(dir)) else {
                 continue;
             };
@@ -532,7 +535,7 @@ impl Resources {
                     if let (Some(name), Some(value)) = (color.attribute("name"), color.text()) {
                         colors
                             .entry(name.to_owned())
-                            .or_insert_with(|| value.trim().to_owned());
+                            .or_insert_with(|| (rank, value.trim().to_owned()));
                     }
                 }
             }
@@ -547,6 +550,12 @@ impl Resources {
     /// The file a `@<kind>/<name>` reference resolves to: the folder a
     /// high-density device would pick, any of the extensions given.
     fn file(&self, kind: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
+        self.ranked_file(kind, name, extensions)
+            .map(|(_, path)| path)
+    }
+
+    /// [`Resources::file`] with the rank of the folder it is in.
+    fn ranked_file(&self, kind: &str, name: &str, extensions: &[&str]) -> Option<(Rank, PathBuf)> {
         let mut candidates: Vec<(Rank, PathBuf)> = Vec::new();
         for dir in &self.dirs {
             let Some(rank) = rank(dir, kind) else {
@@ -559,10 +568,7 @@ impl Resources {
                 }
             }
         }
-        candidates
-            .into_iter()
-            .max_by_key(|(rank, _)| *rank)
-            .map(|(_, path)| path)
+        candidates.into_iter().max_by_key(|(rank, _)| *rank)
     }
 
     fn adaptive_icon(&self, name: &str) -> Result<AdaptiveIcon> {
@@ -757,16 +763,20 @@ impl Resources {
                              @color/ resource"
                         ))
                     })?;
-                    // A color state list in a color folder overrides or
-                    // replaces the values one, and preview cannot read it.
-                    if let Some(list) = self.file("color", name, &["xml"]) {
+                    let declared = self.colors.get(name);
+                    // A color state list in a color folder is the same
+                    // resource; when its folder ranks higher it is the one a
+                    // device reads, and preview cannot read it.
+                    if let Some((list_rank, list)) = self.ranked_file("color", name, &["xml"])
+                        && declared.is_none_or(|(rank, _)| list_rank >= *rank)
+                    {
                         return Err(Error::InvalidInput(format!(
                             "@color/{name} is the color state list {}, which preview cannot \
                              read",
                             list.display()
                         )));
                     }
-                    self.colors.get(name).cloned().ok_or_else(|| {
+                    declared.map(|(_, value)| value.clone()).ok_or_else(|| {
                         Error::InvalidInput(format!(
                             "@color/{name} is not declared in {}/values*/",
                             self.res.display()
@@ -929,6 +939,17 @@ mod tests {
         // 28dp along both axes, the squircle still shows the background.
         assert_eq!(rgba(at(&squircle, 28.0, 28.0)), (0, 0, 255, 255));
         assert_eq!(at(&circle, 28.0, 28.0).alpha(), 0);
+    }
+
+    #[test]
+    fn a_translucent_background_shows_black_through_it() {
+        let icon = AdaptiveIcon {
+            background: layer("#80FFFFFF"),
+            foreground: layer("#00000000"),
+            monochrome: None,
+        };
+        let tile = icon.tile(Tile::Circle, 96, false).unwrap();
+        assert_eq!(rgba(at(&tile, 0.0, 0.0)), (128, 128, 128, 255));
     }
 
     #[test]

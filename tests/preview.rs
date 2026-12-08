@@ -242,6 +242,25 @@ fn refuses_references_that_leave_res_or_loop() {
         "color-v31/brand.xml",
         r#"<selector xmlns:android="http://schemas.android.com/apk/res/android"/>"#,
     );
+    // Android keeps the last of a repeated layer element.
+    write(
+        "mipmap-anydpi-v26/repeated.xml",
+        r##"<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="#FFFFFF"/>
+            <foreground android:drawable="@drawable/missing"/>
+            <foreground android:drawable="#FF0000"/></adaptive-icon>"##,
+    );
+    assert!(
+        vdt(
+            &[
+                "preview", "--res", "res", "--name", "repeated", "-o", "a.png"
+            ],
+            temp.path()
+        )
+        .status
+        .success()
+    );
+    fs::remove_file(temp.path().join("a.png")).unwrap();
     // A state list that a values-v35 literal outranks is never read.
     write("mipmap-anydpi-v26/outranked.xml", &icon("@color/accent"));
     write(
@@ -288,7 +307,37 @@ fn refuses_references_that_leave_res_or_loop() {
                 android:strokeWidth="2"/></vector>"##,
     );
     write("mipmap-anydpi-v26/probe.xml", &icon("@color/../../outside"));
+    // A GIF at the density a device picks is refused, not passed over.
+    write("mipmap-anydpi-v26/gif.xml", &icon("@mipmap/animated"));
+    write("mipmap-xxxhdpi/animated.gif", "");
+    write("mipmap-mdpi/animated.png", "");
+    // A values file preview cannot parse, in a folder that outranks the one
+    // declaring the color, may hold the color a device would use.
+    write(
+        "../shaded/mipmap-anydpi-v26/shaded.xml",
+        &icon("@color/shade"),
+    );
+    write(
+        "../shaded/values/shade.xml",
+        r#"<resources><color name="shade">#123456</color></resources>"#,
+    );
+    write(
+        "../shaded/values-v31/strings.xml",
+        r#"<!DOCTYPE resources [<!ENTITY app "App">]><resources/>"#,
+    );
+    let output = vdt(
+        &[
+            "preview", "--res", "shaded", "--name", "shaded", "-o", "a.png",
+        ],
+        temp.path(),
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("may declare @color/shade"),
+        "shaded: {stderr}"
+    );
     for (name, expected) in [
+        ("gif", "GIF"),
         ("lopsided", "stroke"),
         ("probe", "cannot preview color"),
         ("escape", "cannot preview"),

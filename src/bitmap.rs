@@ -305,6 +305,11 @@ pub(crate) fn decode_pixmap(data: &[u8]) -> Result<tiny_skia::Pixmap> {
         Some(ImageFormat::Webp) => {
             let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(data))
                 .map_err(|e| undecodable("WebP", &e))?;
+            if decoder.is_animated() {
+                return Err(Error::InvalidInput(
+                    "layer image is an animated WebP; an icon layer is a still image".to_owned(),
+                ));
+            }
             let (width, height) = decoder.dimensions();
             check_size(width, height)?;
             let size = decoder.output_buffer_size().ok_or_else(|| {

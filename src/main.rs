@@ -272,7 +272,8 @@ struct PreviewArgs {
     /// Foreground layer SVG, fitted as `adaptive` fits it.
     #[arg(long)]
     foreground: Option<PathBuf>,
-    /// Foreground layer as a PNG or WebP, drawn over the whole layer.
+    /// Foreground layer as a PNG or WebP, drawn over the whole layer. A JPEG
+    /// is refused, as `adaptive` refuses it, because it has no alpha.
     #[arg(long, value_name = "IMAGE")]
     foreground_image: Option<PathBuf>,
     /// Background layer SVG, scaled onto the whole 108dp layer.
@@ -292,7 +293,7 @@ struct PreviewArgs {
     /// sheet has no themed tile.
     #[arg(long)]
     monochrome: Option<PathBuf>,
-    /// Monochrome layer as a PNG or WebP.
+    /// Monochrome layer as a PNG or WebP; a JPEG is refused.
     #[arg(long, value_name = "IMAGE")]
     monochrome_image: Option<PathBuf>,
     /// Size in dp of the centered square that the foreground and monochrome
@@ -323,10 +324,10 @@ struct PreviewArgs {
     #[arg(short, long, value_name = "PNG")]
     output: PathBuf,
     /// Reject SVGs that require safe normalization.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "res")]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "res")]
     allow_approximate: bool,
 }
 

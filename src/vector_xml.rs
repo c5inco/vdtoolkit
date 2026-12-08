@@ -286,13 +286,22 @@ fn gradient(node: Node, color: &ColorResolver) -> Result<Paint> {
             stops,
             tile_mode,
         })),
-        "radial" => Ok(Paint::Radial(RadialGradient {
-            center_x: coordinate("centerX")?,
-            center_y: coordinate("centerY")?,
-            radius: coordinate("gradientRadius")?,
-            stops,
-            tile_mode,
-        })),
+        "radial" => {
+            let radius = coordinate("gradientRadius")?;
+            // Android refuses a radial gradient without a positive radius.
+            if radius <= 0.0 {
+                return Err(Error::InvalidInput(
+                    "a radial gradient needs a positive android:gradientRadius".to_owned(),
+                ));
+            }
+            Ok(Paint::Radial(RadialGradient {
+                center_x: coordinate("centerX")?,
+                center_y: coordinate("centerY")?,
+                radius,
+                stops,
+                tile_mode,
+            }))
+        }
         other => Err(Error::InvalidInput(format!(
             "a {other} gradient is not supported by preview"
         ))),
@@ -453,6 +462,14 @@ mod tests {
             <path style="@style/Mark" android:pathData="M0,0H24V24Z"/></vector>"##;
         let error = read(styled, &literal).unwrap_err().to_string();
         assert!(error.contains("style"), "{error}");
+        let flat = r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+            xmlns:aapt="http://schemas.android.com/aapt"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:pathData="M0,0H24V24Z"><aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:startColor="#000" android:endColor="#FFF"/>
+            </aapt:attr></path></vector>"##;
+        let error = read(flat, &literal).unwrap_err().to_string();
+        assert!(error.contains("gradientRadius"), "{error}");
     }
 
     #[test]

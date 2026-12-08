@@ -17,8 +17,8 @@ use crate::vector::{Color, VectorDrawable};
 use crate::vector_xml::{self, ANDROID};
 use crate::{Asset, Error, Result, bitmap, render};
 
-/// Pixels a masked icon is drawn at unless asked otherwise: the 72dp visible
-/// area at `xxxhdpi`, which is how large a launcher draws a 48dp icon there.
+/// Pixels a masked icon is drawn at unless asked otherwise: a 48dp launcher
+/// icon at `xxxhdpi`, which shows the layer's 72dp visible area.
 pub const PREVIEW_ICON_PIXELS: u32 = 192;
 
 /// One layer of an adaptive icon, as a launcher draws it: stretched over the
@@ -315,8 +315,7 @@ impl AdaptiveIcon {
                 self.foreground.draw(&mut pixmap, transform);
             }
         }
-        let mask = path(tile.mask())?;
-        // The mask's 100 units cover the visible area.
+        // A mask's 100 units cover the visible area.
         let mask_transform = transform.pre_translate(MARGIN, MARGIN).pre_scale(
             ADAPTIVE_ICON_VISIBLE_DIAMETER / 100.0,
             ADAPTIVE_ICON_VISIBLE_DIAMETER / 100.0,
@@ -347,7 +346,12 @@ impl AdaptiveIcon {
             );
         } else {
             let mut clip = sk::Mask::new(pixels, pixels).expect("tile size is non-zero");
-            clip.fill_path(&mask, sk::FillRule::Winding, true, mask_transform);
+            clip.fill_path(
+                &path(tile.mask())?,
+                sk::FillRule::Winding,
+                true,
+                mask_transform,
+            );
             pixmap.apply_mask(&clip);
         }
         if safe_zone {
@@ -472,6 +476,9 @@ struct Resources {
     /// Raw `<color>` values by name, each from the most specific values
     /// folder a recent phone in a light theme reads.
     colors: HashMap<String, (Rank, String)>,
+    /// Values files that could not be read, each of which may declare a
+    /// color that would win over the one found.
+    unreadable: Vec<(Rank, PathBuf)>,
 }
 
 /// Left, top, right, and bottom edges in dp on the 108dp layer.
@@ -479,9 +486,10 @@ type Bounds = [f32; 4];
 
 const FULL_LAYER: Bounds = [0.0, 0.0, ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_SIZE];
 
-/// The files a launcher layer can be. A nine-patch is found so it can be
-/// refused rather than passed over for another density's file.
-const LAYER_EXTENSIONS: &[&str] = &["xml", "9.png", "png", "webp", "jpg", "jpeg"];
+/// The files a launcher layer can be. A nine-patch, a GIF, and a BMP are
+/// found so they can be refused rather than passed over for another
+/// density's file.
+const LAYER_EXTENSIONS: &[&str] = &["xml", "9.png", "png", "webp", "jpg", "jpeg", "gif", "bmp"];
 
 /// How many references a color may pass through before it is a cycle.
 const MAX_COLOR_REFERENCES: usize = 16;
@@ -508,9 +516,10 @@ impl Resources {
             .iter()
             .filter_map(|dir| Some((rank(dir, "values")?, dir)))
             .collect();
-        values.sort_by_key(|(rank, dir)| (std::cmp::Reverse(*rank), dir.as_str()));
+        values.sort_by(|(a, a_dir), (b, b_dir)| b.cmp(a).then_with(|| a_dir.cmp(b_dir)));
 
         let mut colors = HashMap::new();
+        let mut unreadable = Vec::new();
         for (rank, dir) in values {
             let Ok(files) = std::fs::read_dir(res.join(dir)) else {
                 continue;
@@ -523,16 +532,24 @@ impl Resources {
             files.sort();
             for file in files {
                 let Ok(text) = std::fs::read_to_string(&file) else {
+                    unreadable.push((rank, file));
                     continue;
                 };
                 let Ok(document) = roxmltree::Document::parse(&text) else {
+                    unreadable.push((rank, file));
                     continue;
                 };
                 for color in document.root_element().children().filter(|node| {
                     node.has_tag_name("color")
                         || (node.has_tag_name("item") && node.attribute("type") == Some("color"))
                 }) {
-                    if let (Some(name), Some(value)) = (color.attribute("name"), color.text()) {
+                    // The value is all the text, around any comments.
+                    let value: String = color
+                        .children()
+                        .filter(roxmltree::Node::is_text)
+                        .filter_map(|text| text.text())
+                        .collect();
+                    if let Some(name) = color.attribute("name") {
                         colors
                             .entry(name.to_owned())
                             .or_insert_with(|| (rank, value.trim().to_owned()));
@@ -544,6 +561,7 @@ impl Resources {
             res: res.to_owned(),
             dirs,
             colors,
+            unreadable,
         })
     }
 
@@ -577,9 +595,37 @@ impl Resources {
             .iter()
             .find_map(|kind| self.file(kind, name, LAYER_EXTENSIONS))
             .ok_or_else(|| {
+                // Folders with qualifiers preview does not model, such as
+                // port or ldltr, are passed over; name any that hold it.
+                let skipped: Vec<&str> = self
+                    .dirs
+                    .iter()
+                    .filter(|dir| {
+                        ["mipmap", "drawable"]
+                            .iter()
+                            .all(|kind| rank(dir, kind).is_none())
+                            && (dir.starts_with("mipmap-") || dir.starts_with("drawable-"))
+                            && self
+                                .res
+                                .join(dir)
+                                .join(name)
+                                .with_extension("xml")
+                                .is_file()
+                    })
+                    .map(String::as_str)
+                    .collect();
+                let hint = if skipped.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; preview reads only density, vNN, and notnight qualifiers, so it \
+                         passed over {}",
+                        skipped.join(", ")
+                    )
+                };
                 Error::InvalidInput(format!(
                     "no icon named {name} in {}; expected mipmap-anydpi-v26/{name}.xml holding \
-                     <adaptive-icon>",
+                     <adaptive-icon>{hint}",
                     self.res.display()
                 ))
             })?;
@@ -601,7 +647,8 @@ impl Resources {
             document
                 .root_element()
                 .children()
-                .find(|node| node.has_tag_name(tag))
+                // Android keeps the last of a repeated layer.
+                .rfind(|node| node.has_tag_name(tag))
                 .map(|node| {
                     self.layer(node, 0, FULL_LAYER)
                         .map_err(|error| in_file(&found, &format!("<{tag}>"), error))
@@ -699,7 +746,10 @@ impl Resources {
     }
 
     fn reference(&self, reference: &str, depth: usize, bounds: Bounds) -> Result<PreviewLayer> {
-        if reference.starts_with('#') || reference.starts_with("@color/") {
+        if reference.starts_with('#')
+            || reference.starts_with("@color/")
+            || reference.starts_with("@android:color/")
+        {
             return Ok(self.solid(reference)?.within(bounds));
         }
         let (kind, name) = reference
@@ -721,9 +771,13 @@ impl Resources {
             ))
         })?;
         let in_this = |error| in_file(&path, reference, error);
-        if path.to_string_lossy().ends_with(".9.png") {
+        let file_name = path.to_string_lossy();
+        if [".9.png", ".gif", ".bmp"]
+            .iter()
+            .any(|suffix| file_name.ends_with(suffix))
+        {
             return Err(in_this(Error::InvalidInput(
-                "a nine-patch layer is not supported by preview".to_owned(),
+                "a nine-patch, GIF, or BMP layer is not supported by preview".to_owned(),
             )));
         }
         if path.extension().is_some_and(|ext| ext == "xml") {
@@ -774,6 +828,18 @@ impl Resources {
                             ))
                         })?;
                     let declared = self.colors.get(name);
+                    // A values file preview could not read may declare it
+                    // in a folder that wins.
+                    if let Some((_, file)) = self
+                        .unreadable
+                        .iter()
+                        .find(|(rank, _)| declared.is_none_or(|(declared, _)| rank > declared))
+                    {
+                        return Err(Error::InvalidInput(format!(
+                            "cannot read {}, which may declare @color/{name}",
+                            file.display()
+                        )));
+                    }
                     // A color state list in a color folder is the same
                     // resource; when its folder ranks higher it is the one a
                     // device reads, and preview cannot read it.
@@ -804,65 +870,119 @@ impl Resources {
     }
 }
 
-/// How well a resource folder suits a high-density device on a recent API,
-/// or `None` when it is not a `kind` folder such a device in a light theme
-/// would read. Higher is better.
-type Rank = (u32, u32, u32);
+/// How well a resource folder suits a high-density phone on a recent API in
+/// a light theme. Greater is better, compared as Android compares folders:
+/// night mode first, then density, then API level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rank {
+    light: bool,
+    /// Dots per inch, or [`ANYDPI`] or [`NODPI`].
+    dpi: u32,
+    version: u32,
+}
 
+impl Ord for Rank {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.light
+            .cmp(&other.light)
+            .then_with(|| density_order(self.dpi, other.dpi))
+            .then(self.version.cmp(&other.version))
+    }
+}
+
+impl PartialOrd for Rank {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Whether density `a` suits the device better than `b`, as AOSP's
+/// `ResTable_config::isBetterThan` decides: `anydpi` wins, `nodpi` counts as a
+/// very high density, the smaller density wins when both are at least the
+/// device's and the larger when both are below it, and between one above and
+/// one below, scaling down counts as twice as good as scaling up. For a fixed
+/// device density this is a total order.
+fn density_order(a: u32, b: u32) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if a == b {
+        return Ordering::Equal;
+    }
+    if a == ANYDPI {
+        return Ordering::Greater;
+    }
+    if b == ANYDPI {
+        return Ordering::Less;
+    }
+    let (high, low) = (i64::from(a.max(b)), i64::from(a.min(b)));
+    let device = i64::from(DEVICE_DPI);
+    let higher_wins = if device >= high {
+        true
+    } else if low >= device {
+        false
+    } else {
+        (2 * low - device) * high <= device * device
+    };
+    if higher_wins == (a > b) {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    }
+}
+
+/// The rank of `dir` as a `kind` folder, or `None` when it is not one or
+/// describes a configuration other than the phone preview models.
 fn rank(dir: &str, kind: &str) -> Option<Rank> {
     let qualifiers = dir.strip_prefix(kind)?;
     if !(qualifiers.is_empty() || qualifiers.starts_with('-')) {
         return None;
     }
-    // Densities in dots per inch; an unqualified folder is mdpi.
-    let (mut light, mut density, mut version) = (0, 160, 0);
+    // An unqualified folder is mdpi.
+    let mut rank = Rank {
+        light: false,
+        dpi: 160,
+        version: 0,
+    };
     for qualifier in qualifiers.split('-').skip(1) {
-        density = match qualifier {
+        rank.dpi = match qualifier {
             // Night mode outranks density, so a light-theme folder wins over
             // any density of the unqualified one.
             "notnight" => {
-                light = 1;
-                density
+                rank.light = true;
+                rank.dpi
             }
             "anydpi" => ANYDPI,
+            "nodpi" => NODPI,
             "xxxhdpi" => DEVICE_DPI,
             "xxhdpi" => 480,
             "xhdpi" => 320,
             "hdpi" => 240,
             "mdpi" => 160,
             "ldpi" => 120,
-            "nodpi" => 0,
             _ => match (
                 qualifier.strip_prefix('v').map(str::parse::<u32>),
                 // A density given in dots per inch, such as 560dpi.
                 qualifier.strip_suffix("dpi").map(str::parse::<u32>),
             ) {
                 (Some(Ok(api)), _) => {
-                    version = api;
-                    density
+                    rank.version = api;
+                    rank.dpi
                 }
-                (_, Some(Ok(dpi))) => dpi.min(ANYDPI - 1),
+                (_, Some(Ok(dpi))) => dpi.clamp(1, ANYDPI - 1),
                 // Night, locale, orientation, and other qualifiers describe
                 // some other configuration.
                 (_, _) => return None,
             },
         };
     }
-    // Android takes an exact density first, then the closest higher one,
-    // which it scales down, and only then the closest lower one.
-    let density = match density {
-        ANYDPI => u32::MAX,
-        dpi if dpi >= DEVICE_DPI => u32::MAX - 1 - (dpi - DEVICE_DPI),
-        dpi => dpi,
-    };
-    Some((light, density, version))
+    Some(rank)
 }
 
 /// The density of the xxxhdpi device preview resolves resources for.
 const DEVICE_DPI: u32 = 640;
 
-/// Stands for `anydpi`, which a vector in it matches at every density.
-const ANYDPI: u32 = 65_535;
+/// `anydpi` and `nodpi` as Android encodes them.
+const ANYDPI: u32 = 0xFFFE;
+const NODPI: u32 = 0xFFFF;
 
 /// How many dp on the 108dp layer one device dp covers.
 ///
@@ -1130,16 +1250,26 @@ mod tests {
 
     #[test]
     fn ranks_the_folder_a_high_density_device_picks() {
-        assert!(rank("mipmap-anydpi-v26", "mipmap") > rank("mipmap-xxxhdpi", "mipmap"));
-        assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-700dpi", "mipmap"));
-        assert!(rank("mipmap-700dpi", "mipmap") > rank("mipmap-800dpi", "mipmap"));
-        assert!(rank("mipmap-800dpi", "mipmap") > rank("mipmap-560dpi", "mipmap"));
-        assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-560dpi", "mipmap"));
-        assert!(rank("mipmap-560dpi", "mipmap") > rank("mipmap-xxhdpi", "mipmap"));
-        assert!(rank("mipmap-xxxhdpi", "mipmap") > rank("mipmap-hdpi", "mipmap"));
-        assert!(rank("drawable", "drawable") > rank("drawable-nodpi", "drawable"));
+        let mipmap = |dir: &str| rank(dir, "mipmap").unwrap();
+        assert!(mipmap("mipmap-anydpi-v26") > mipmap("mipmap-xxxhdpi"));
+        // At or above the device's density, the closest wins.
+        assert!(mipmap("mipmap-xxxhdpi") > mipmap("mipmap-700dpi"));
+        assert!(mipmap("mipmap-700dpi") > mipmap("mipmap-800dpi"));
+        // Below it, the closest wins too.
+        assert!(mipmap("mipmap-560dpi") > mipmap("mipmap-xxhdpi"));
+        assert!(mipmap("mipmap-xxxhdpi") > mipmap("mipmap-hdpi"));
+        // One on each side: (2 * 560 - 640) * 800 <= 640², so the higher
+        // wins; (2 * 630 - 640) * 1280 > 640², so the lower does.
+        assert!(mipmap("mipmap-800dpi") > mipmap("mipmap-560dpi"));
+        assert!(mipmap("mipmap-630dpi") > mipmap("mipmap-1280dpi"));
+        // nodpi counts as a very high density, so it beats lower densities
+        // and loses to the device's own.
+        assert!(mipmap("mipmap-nodpi") > mipmap("mipmap"));
+        assert!(mipmap("mipmap-nodpi") > mipmap("mipmap-xhdpi"));
+        assert!(mipmap("mipmap-xxxhdpi") > mipmap("mipmap-nodpi"));
         assert_eq!(rank("drawable-night", "drawable"), None);
         assert!(rank("drawable-notnight", "drawable") > rank("drawable-anydpi-v26", "drawable"));
+        assert!(rank("drawable-v31", "drawable") > rank("drawable", "drawable"));
         assert_eq!(rank("drawables", "drawable"), None);
         assert_eq!(rank("mipmap-anydpi-v26", "drawable"), None);
     }

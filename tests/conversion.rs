@@ -3393,6 +3393,21 @@ fn fit_to_content_centers_off_center_artwork_on_the_layer() {
     };
     assert!(!codes(&asset).contains(&"VDT028"));
 
+    // What a clip hides is not content: a full-viewBox square clipped to its
+    // top-left fifth is placed as that fifth, so the clip lands on 21..87.
+    let clipped = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><clipPath id="c"><rect width="20" height="20"/></clipPath><rect width="100" height="100" clip-path="url(#c)"/></svg>"##;
+    let mut asset = vdtoolkit::convert(clipped).unwrap();
+    asset
+        .to_icon(vdtoolkit::IconKind::AdaptiveForeground, fit)
+        .unwrap();
+    let clip = &path_numbers(&asset.to_xml())[0];
+    for (actual, expected) in clip
+        .iter()
+        .zip([21.0, 21.0, 87.0, 21.0, 87.0, 87.0, 21.0, 87.0])
+    {
+        assert!((actual - expected).abs() < 0.2, "{clip:?}");
+    }
+
     // Under the viewBox fit the same artwork is noted as off-center.
     let mut asset = vdtoolkit::convert(source).unwrap();
     asset
@@ -3510,6 +3525,50 @@ fn cli_adaptive_fit_to_content_keeps_foreground_and_monochrome_aligned() {
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!stderr.contains("VDT028"), "{stderr}");
+}
+
+#[test]
+fn cli_inspect_fit_to_content_keeps_hidden_paint_out_of_the_placement() {
+    let temp = tempfile::tempdir().unwrap();
+    // A centered 20 × 20 mark, a stroke crossing the right edge of the
+    // viewBox, and a rect wholly past it. The SVG shows only the mark and the
+    // stroke up to x = 100, so that is what the content fit centers.
+    let logo = temp.path().join("logo.svg");
+    fs::write(
+        &logo,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="40" y="40" width="20" height="20"/><path d="M80 50H120" stroke="#000" stroke-width="4"/><rect x="110" y="40" width="10" height="20"/></svg>"##,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+        .args(["inspect", "--as", "adaptive-foreground", "--fit", "66"])
+        .args(["--fit-to", "content", "--format", "json"])
+        .arg(&logo)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entry = &report[0];
+    assert_eq!(entry["icon"]["fit_to"], "content");
+    // Content spans 40..100 × 40..60, scaled by 66/60 about the center.
+    let bounds = &entry["metrics"]["content_bounds"];
+    for (key, expected) in [
+        ("left", 21.0),
+        ("right", 87.0),
+        ("top", 43.0),
+        ("bottom", 65.0),
+    ] {
+        let actual = bounds[key].as_f64().unwrap();
+        assert!((actual - expected).abs() < 0.2, "{key}: {bounds}");
+    }
+    // The corners at (87, 43) reach 34.7dp: past 33 but inside 36, so a
+    // note. The rect past the viewBox would push it to a warning.
+    let reach = entry["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "VDT019")
+        .expect("reach is reported");
+    assert_eq!(reach["severity"], "info", "{reach}");
 }
 
 #[test]

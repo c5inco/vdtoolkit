@@ -159,8 +159,9 @@ pub enum FitTo {
     #[default]
     #[serde(rename = "viewbox")]
     ViewBox,
-    /// The painted content: its bounds, limited to the viewBox, are scaled
-    /// into the square and centered on the canvas. Paint past the viewBox
+    /// The painted content: the bounds of what it paints, limited to the
+    /// viewBox and measured by rendering so clips and masks count, are
+    /// scaled into the square and centered on the canvas. Paint past the viewBox
     /// stays hidden, as it is in the SVG. Artwork with nothing painted falls
     /// back to the viewBox.
     Content,
@@ -339,6 +340,78 @@ fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
                 || shown.right > viewport.right + slack
                 || shown.bottom > viewport.bottom + slack)
     })
+}
+
+/// The part of `geometry`, content bounds in the drawable's viewport units,
+/// that rendering actually paints, or `None` when nothing in it is painted.
+///
+/// Content bounds come from path geometry before clipping, so a clip or a
+/// mask can leave much of them empty. The box is rendered at
+/// [`ADAPTIVE_ICON_MAX_PIXELS`](crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS)
+/// across, and a measured edge within a pixel of the geometric one is the
+/// geometric one, so unclipped artwork keeps its exact bounds. Clipped
+/// artwork is measured to within a pixel of a second render over what it
+/// paints, about 0.15dp once a 66dp fit scales it.
+pub(crate) fn painted_bounds(drawable: &VectorDrawable, geometry: Bounds) -> Option<Bounds> {
+    // A clip that leaves a small part of the geometry is measured coarsely
+    // at first, so measure again over what the first pass found.
+    let first = painted_within(drawable, geometry)?;
+    if first == geometry {
+        return Some(first);
+    }
+    painted_within(drawable, first)
+}
+
+/// One measuring pass of [`painted_bounds`] over `region`.
+fn painted_within(drawable: &VectorDrawable, region: Bounds) -> Option<Bounds> {
+    let extent = (region.right - region.left).max(region.bottom - region.top);
+    if !extent.is_finite() || extent <= 0.0 {
+        return None;
+    }
+    let size = crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS;
+    let scale = size as f32 / extent;
+    let mut probe = drawable.clone();
+    transform_nodes(
+        &mut probe.children,
+        scale,
+        -region.left * scale,
+        -region.top * scale,
+    );
+    probe.viewport_width = size as f32;
+    probe.viewport_height = size as f32;
+    let pixmap = crate::render::render(&probe, size, size)?;
+    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+    for (index, _) in pixmap
+        .pixels()
+        .iter()
+        .enumerate()
+        .filter(|(_, color)| color.alpha() > PAINTED_ALPHA)
+    {
+        let (x, y) = (index as u32 % size, index as u32 / size);
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + 1);
+        bottom = bottom.max(y + 1);
+    }
+    if left > right {
+        return None;
+    }
+    let pixel = 1.0 / scale;
+    let edge = |pixels: u32, origin: f32, exact: f32| {
+        let measured = origin + pixels as f32 * pixel;
+        if (measured - exact).abs() <= pixel {
+            exact
+        } else {
+            measured
+        }
+    };
+    let bounds = Bounds {
+        left: edge(left, region.left, region.left).max(region.left),
+        top: edge(top, region.top, region.top).max(region.top),
+        right: edge(right, region.left, region.right).min(region.right),
+        bottom: edge(bottom, region.top, region.bottom).min(region.bottom),
+    };
+    (bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
 }
 
 fn transform_nodes(nodes: &mut [VectorNode], scale: f32, dx: f32, dy: f32) {

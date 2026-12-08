@@ -12,8 +12,9 @@ follow [Semantic Versioning](https://semver.org/).
   adaptive-foreground` scales and centres the painted content of a foreground
   or monochrome layer, instead of its viewBox, into the `--fit` square. Art
   drawn off-centre in its viewBox now comes out centred without editing the
-  SVG. The content is the painted bounds limited to the viewBox, and paint past
-  the viewBox stays hidden as it is in the SVG, so the layer shows what the SVG
+  SVG. The content is what the layer paints, limited to the viewBox and
+  measured by rendering, so paint that a clip or mask hides does not count, and
+  paint past the viewBox stays hidden as it is in the SVG, so the layer shows what the SVG
   shows, centred. The foreground and monochrome share one placement, centred
   on the union of both layers' content, so they stay aligned. `viewbox`, the
   default, keeps the existing placement, and the background is unaffected. The

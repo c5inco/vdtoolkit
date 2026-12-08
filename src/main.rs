@@ -787,6 +787,17 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
             vdtoolkit::ADAPTIVE_ICON_SIZE
         )));
     }
+    if matches!(args.fit_to, Some(FitToArg::Content))
+        && (args.foreground_image.is_some() || args.monochrome_image.is_some())
+    {
+        // A raster layer is copied unchanged, so it cannot follow the SVG
+        // layer that --fit-to content moves, and the two would stop lining up.
+        return Err(Error::InvalidInput(
+            "--fit-to content moves the SVG layers, and vdt cannot move a raster layer to \
+             match; pass the foreground and monochrome both as SVGs, or keep --fit-to viewbox"
+                .to_owned(),
+        ));
+    }
     if args.background_fit.is_some() && args.background.is_none() {
         return Err(Error::InvalidInput(
             "--background-fit applies to --background, which is the only background vdt places"

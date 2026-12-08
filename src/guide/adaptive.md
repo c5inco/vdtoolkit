@@ -55,8 +55,9 @@ scaled to, centered on the 108dp layer.
 By default `--fit` scales and centres the SVG's *viewBox*, so art drawn
 off-centre in its viewBox stays off-centre on the device. `VDT028` reports
 that, naming the offset. `--fit-to content` scales and centres the *painted
-content* instead: its bounds, limited to the viewBox, go into the `--fit`
-square, centred on the layer. Do not shift the viewBox by hand.
+content* instead: the bounds of what it paints, limited to the viewBox, go
+into the `--fit` square, centred on the layer. Paint a clip or mask hides
+does not count. Do not shift the viewBox by hand.
 
 - `--fit` then sizes the content, not the viewBox, so padding the SVG drew
   around the art no longer counts. Inspect again with `--fit-to content`

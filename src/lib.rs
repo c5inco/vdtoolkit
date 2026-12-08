@@ -279,8 +279,9 @@ impl Asset {
     /// adaptive layer when `fit`'s size and mode place its viewBox, or `None`
     /// when nothing is painted.
     ///
-    /// These are its content bounds, limited to the viewBox, as the fit maps
-    /// them. Pass the union of several layers' regions as [`FitTo::Region`]
+    /// These are the bounds of what it paints, limited to the viewBox, as the
+    /// fit maps them. They are measured by rendering, so paint that a clip or
+    /// a mask hides does not count. Pass the union of several layers' regions as [`FitTo::Region`]
     /// to center them together, so a foreground and its monochrome version
     /// keep their alignment.
     pub fn content_region(&self, fit: Fit) -> Option<Bounds> {
@@ -297,7 +298,8 @@ impl Asset {
         };
         let (scale, dx, dy) =
             fit.placement(metrics.viewport_width, metrics.viewport_height, canvas);
-        metrics.content_bounds.map(|bounds| Bounds {
+        let geometry = metrics.content_bounds?;
+        adaptive::painted_bounds(&self.drawable, geometry).map(|bounds| Bounds {
             left: bounds.left * scale + dx,
             top: bounds.top * scale + dy,
             right: bounds.right * scale + dx,
@@ -338,12 +340,17 @@ impl Asset {
             metrics.clip_paths += 1;
             metrics.path_commands += 5;
         }
-        if let Some(bounds) = &mut metrics.content_bounds {
-            bounds.left = bounds.left * scale + dx;
-            bounds.top = bounds.top * scale + dy;
-            bounds.right = bounds.right * scale + dx;
-            bounds.bottom = bounds.bottom * scale + dy;
-        }
+        // Content bounds stay limited to the viewport, which is now the
+        // canvas: a content fit can scale the source viewBox past it.
+        metrics.content_bounds = metrics.content_bounds.and_then(|bounds| {
+            let bounds = Bounds {
+                left: (bounds.left * scale + dx).max(0.0),
+                top: (bounds.top * scale + dy).max(0.0),
+                right: (bounds.right * scale + dx).min(canvas),
+                bottom: (bounds.bottom * scale + dy).min(canvas),
+            };
+            (bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds)
+        });
         // A clip beside the artwork's own clips needs API 24 in a drawable,
         // and the note names it even when a gradient already needs API 24.
         // The fit never lowers the level, so a draw-target asset, which needs

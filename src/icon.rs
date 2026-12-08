@@ -214,7 +214,8 @@ impl Asset {
     /// A note when a fitted foreground's content is centered noticeably away
     /// from the layer's center, which `--fit-to content` corrects.
     fn off_center_finding(&self) -> Option<Diagnostic> {
-        let bounds = self.analysis.metrics.content_bounds?;
+        let bounds =
+            adaptive::painted_bounds(&self.drawable, self.analysis.metrics.content_bounds?)?;
         let center = adaptive::ADAPTIVE_ICON_SIZE / 2.0;
         let dx = (bounds.left + bounds.right) / 2.0 - center;
         let dy = (bounds.top + bounds.bottom) / 2.0 - center;

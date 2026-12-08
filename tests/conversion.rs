@@ -4986,6 +4986,43 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
     );
     assert!(!stdout.contains("VDT011"), "{stdout}");
 
+    // Gradient rewrites found while lowering are listed by name: a
+    // translated linear gradient, and a radial gradient scaled unevenly.
+    for (gradient, label) in [
+        (
+            r#"<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="10" gradientTransform="translate(2 0)">"#,
+            "transformed gradient",
+        ),
+        (
+            r#"<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="12" cy="12" r="8" gradientTransform="translate(12 12) scale(1 0.5) translate(-12 -12)">"#,
+            "elliptical radial gradient",
+        ),
+    ] {
+        let end = if gradient.starts_with("<linear") {
+            "</linearGradient>"
+        } else {
+            "</radialGradient>"
+        };
+        fs::write(
+            &input,
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+<defs>{gradient}<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/>{end}</defs>
+<path d="M2 2h20v20H2z" fill="url(#g)"/>
+</svg>"##
+            ),
+        )
+        .unwrap();
+        let (code, stdout, _) = run(&["inspect", "--format", "json"]);
+        assert_eq!(code, Some(0));
+        let entries: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(
+            entries[0]["diagnostics"][0]["message"],
+            format!("uses constructs vdt rewrites without changing the drawing: {label}"),
+            "{stdout}"
+        );
+    }
+
     // An elliptical gradient that cannot be drawn as one, because it is too
     // thin or its group cannot be inverted, is painted with its last stop;
     // --strict must not accept that as exact.

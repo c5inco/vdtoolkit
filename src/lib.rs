@@ -294,15 +294,16 @@ impl Asset {
             bounds.right = bounds.right * scale + dx;
             bounds.bottom = bounds.bottom * scale + dy;
         }
-        // A clip beside the artwork's own clips needs API 24 in a drawable.
-        // The fit only ever raises the level, so a draw-target asset, which
-        // needs API 29 for a blend mode or none at all, keeps its own.
+        // A clip beside the artwork's own clips needs API 24 in a drawable,
+        // and the note names it even when a gradient already needs API 24.
+        // The fit never lowers the level, so a draw-target asset, which needs
+        // API 29 for a blend mode or none at all, keeps its own.
         let level = self.drawable.minimum_api();
         if clipped
             && self
                 .analysis
                 .minimum_api
-                .is_some_and(|current| level > current)
+                .is_some_and(|current| level >= current)
         {
             self.analysis.minimum_api = Some(level);
             self.analysis.diagnostics.retain(|diagnostic| {

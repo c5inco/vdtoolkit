@@ -259,44 +259,58 @@ pub(crate) fn fit_square(drawable: &mut VectorDrawable, canvas: f32, fit: Fit) -
     true
 }
 
-/// Whether a fitted drawable paints visibly outside `viewport`, the placed
-/// source viewport in canvas units.
+/// Whether a fitted drawable paints outside `viewport`, the placed source
+/// viewport in canvas units, on a side where the canvas would show it.
 ///
 /// The drawable is rendered rather than measured, so the source's own clips
-/// and masks count, and paint they already hide does not need a clip. Any
-/// paint at all in a pixel wholly outside the viewport counts, however faint:
+/// and masks count, and paint they already hide does not need a clip. The
+/// render's pixel grid is aligned to the viewport's edges, with at least one
+/// pixel past each side the canvas shows, however narrow that strip is. So
+/// any paint at all in a pixel past an edge counts, however faint:
 /// antialiasing never reaches such a pixel from art that only touches the
 /// edge, so only paint past it can.
 fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
     let canvas = drawable.viewport_width;
-    if viewport.left <= 0.0
-        && viewport.top <= 0.0
-        && viewport.right >= canvas
-        && viewport.bottom >= drawable.viewport_height
-    {
+    let nominal = canvas / crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS as f32;
+    // Pixels before, inside, and after the viewport on one axis, their size,
+    // and where the first one starts. A strip narrower than the placement's
+    // rounding is not one the canvas shows.
+    let axis = |low: f32, high: f32| {
+        let inside = ((high - low) / nominal).ceil().max(1.0);
+        let pixel = (high - low) / inside;
+        let strip = |width: f32| {
+            if width > canvas * 1e-4 {
+                (width / pixel).ceil().max(1.0)
+            } else {
+                0.0
+            }
+        };
+        let (before, after) = (strip(low), strip(canvas - high));
+        (before, inside, after, pixel, low - before * pixel)
+    };
+    let (left, columns, right, width, x) = axis(viewport.left, viewport.right);
+    let (top, rows, bottom, height, y) = axis(viewport.top, viewport.bottom);
+    if left + right + top + bottom == 0.0 {
         return false;
     }
-    let size = crate::bitmap::ADAPTIVE_ICON_MAX_PIXELS;
-    let Some(pixmap) = crate::render::render(drawable, size, size) else {
+    let mut probe = drawable.clone();
+    transform_nodes(&mut probe.children, 1.0, -x, -y);
+    let (total_columns, total_rows) = (left + columns + right, top + rows + bottom);
+    probe.viewport_width = total_columns * width;
+    probe.viewport_height = total_rows * height;
+    let Some(pixmap) = crate::render::render(&probe, total_columns as u32, total_rows as u32)
+    else {
         return false;
     };
-    let pixel = canvas / size as f32;
-    // Rounding in the placement must not put a pixel that only touches the
-    // edge outside it.
-    let slack = pixel / 1000.0;
+    let (left, columns, top, rows) = (left as u32, columns as u32, top as u32, rows as u32);
     pixmap
         .pixels()
         .iter()
         .enumerate()
         .filter(|(_, color)| color.alpha() > 0)
         .any(|(index, _)| {
-            let index = index as u32;
-            let x = (index % size) as f32 * pixel;
-            let y = (index / size) as f32 * pixel;
-            x + pixel <= viewport.left + slack
-                || x >= viewport.right - slack
-                || y + pixel <= viewport.top + slack
-                || y >= viewport.bottom - slack
+            let (column, row) = (index as u32 % pixmap.width(), index as u32 / pixmap.width());
+            column < left || column >= left + columns || row < top || row >= top + rows
         })
 }
 

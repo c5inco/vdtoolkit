@@ -2293,6 +2293,25 @@ fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
         54.0,
     );
     assert_eq!(first_painted(&shallow, 432).0, 108);
+    // A fit that leaves a strip narrower than a pixel still shows paint
+    // there, so it still takes the clip.
+    let bleed = r##"<rect x="-10" y="-10" width="128" height="128" fill="#000"/>"##;
+    let narrow = fitted(bleed, "0 0 108 108", 107.8);
+    assert_eq!(narrow.analysis.metrics.clip_paths, 1);
+    // A notification icon fitted inside its canvas keeps the clip too: at
+    // 20dp the viewBox lands on 2..22dp, pixels 8..88 at 4px per dp.
+    let mut notification = vdtoolkit::convert(
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">{bleed}</svg>"#)
+            .as_bytes(),
+    )
+    .unwrap();
+    notification
+        .to_icon(
+            vdtoolkit::IconKind::Notification,
+            vdtoolkit::Fit::contain(20.0),
+        )
+        .unwrap();
+    assert_eq!(first_painted(&notification, 96), (8, 8));
 
     // A clip of the artwork's own that already hides the overflow needs no
     // second one, so the layer keeps API 21.

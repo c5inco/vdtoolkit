@@ -4937,17 +4937,20 @@ fn cli_reports_what_normalization_rewrites_only_where_it_matters() {
     assert!(stdout.contains("VDT002"), "{stdout}");
     assert!(!stdout.contains("VDT011"), "{stdout}");
 
-    // An approximate file is rejected for being approximate, not for
-    // needing normalization, which a plain path does not.
+    // An approximate file is rejected for being approximate, even when it
+    // also needs normalization: rewriting the <rect> would not satisfy
+    // --strict, so the note stays in JSON only.
     fs::write(
         &input,
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
 <defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="12" cy="12" r="10" fx="8" fy="12">
 <stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></radialGradient></defs>
-<path d="M2 2h20v20H2z" fill="url(#g)"/>
+<rect x="2" y="2" width="20" height="20" fill="url(#g)"/>
 </svg>"##,
     )
     .unwrap();
+    let (_, stdout, _) = run(&["inspect", "--allow-approximate", "--format", "json"]);
+    assert!(stdout.contains("\"VDT011\""), "{stdout}");
     let (code, stdout, _) = run(&["check", "--strict", "--allow-approximate"]);
     assert_eq!(code, Some(2));
     assert!(

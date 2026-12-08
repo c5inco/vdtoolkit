@@ -220,7 +220,8 @@ fn check_size(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-fn decode_png(data: &[u8]) -> Result<Decoded> {
+/// Refuse an oversized PNG from its header, before decoding it.
+fn check_png_size(data: &[u8]) -> Result<()> {
     // The first chunk of every PNG is IHDR, which opens with the size.
     if let Some(header) = data
         .get(12..24)
@@ -229,6 +230,11 @@ fn decode_png(data: &[u8]) -> Result<Decoded> {
         let size = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().expect("four bytes"));
         check_size(size(&header[4..8]), size(&header[8..12]))?;
     }
+    Ok(())
+}
+
+fn decode_png(data: &[u8]) -> Result<Decoded> {
+    check_png_size(data)?;
     let pixmap = tiny_skia::Pixmap::decode_png(data)
         .map_err(|error| Error::InvalidInput(format!("cannot decode PNG: {error}")))?;
     let (width, height) = (pixmap.width(), pixmap.height());
@@ -293,9 +299,7 @@ pub(crate) fn decode_pixmap(data: &[u8]) -> Result<tiny_skia::Pixmap> {
     };
     let (width, height, rgba) = match ImageFormat::sniff(data) {
         Some(ImageFormat::Png) => {
-            // Read the header and refuse an oversized image first, as
-            // `analyze_layer_image` does.
-            decode_png(data)?;
+            check_png_size(data)?;
             return tiny_skia::Pixmap::decode_png(data).map_err(|e| undecodable("PNG", &e));
         }
         Some(ImageFormat::Webp) => {

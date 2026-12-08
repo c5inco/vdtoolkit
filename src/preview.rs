@@ -58,6 +58,19 @@ impl PreviewLayer {
         }
     }
 
+    /// The layer drawn within `bounds` instead of over the whole layer.
+    fn within(mut self, bounds: Bounds) -> Self {
+        let [left, top, right, bottom] = bounds;
+        self.inset = [
+            left,
+            top,
+            ADAPTIVE_ICON_SIZE - right,
+            ADAPTIVE_ICON_SIZE - bottom,
+        ]
+        .map(|dp| dp / ADAPTIVE_ICON_SIZE);
+        self
+    }
+
     /// Draw the layer, with `transform` mapping dp on the 108dp layer to
     /// pixels.
     fn draw(&self, pixmap: &mut sk::Pixmap, transform: sk::Transform) {
@@ -458,6 +471,14 @@ struct Resources {
     colors: HashMap<String, String>,
 }
 
+/// Left, top, right, and bottom edges in dp on the 108dp layer.
+type Bounds = [f32; 4];
+
+const FULL_LAYER: Bounds = [0.0, 0.0, ADAPTIVE_ICON_SIZE, ADAPTIVE_ICON_SIZE];
+
+/// The files a launcher layer can be.
+const LAYER_EXTENSIONS: &[&str] = &["xml", "png", "webp", "jpg", "jpeg"];
+
 /// How many references a color may pass through before it is a cycle.
 const MAX_COLOR_REFERENCES: usize = 16;
 
@@ -526,11 +547,6 @@ impl Resources {
     /// The file a `@<kind>/<name>` reference resolves to: the folder a
     /// high-density device would pick, any of the extensions given.
     fn file(&self, kind: &str, name: &str, extensions: &[&str]) -> Option<PathBuf> {
-        self.files(kind, name, extensions).into_iter().next()
-    }
-
-    /// Every file named `name` in a `kind` folder, best first.
-    fn files(&self, kind: &str, name: &str, extensions: &[&str]) -> Vec<PathBuf> {
         let mut candidates: Vec<(Rank, PathBuf)> = Vec::new();
         for dir in &self.dirs {
             let Some(rank) = rank(dir, kind) else {
@@ -543,36 +559,45 @@ impl Resources {
                 }
             }
         }
-        candidates.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
-        candidates.into_iter().map(|(_, path)| path).collect()
+        candidates
+            .into_iter()
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, path)| path)
     }
 
     fn adaptive_icon(&self, name: &str) -> Result<AdaptiveIcon> {
+        // The resource a recent device picks for the name, whatever it is.
         let found = ["mipmap", "drawable"]
             .iter()
-            .flat_map(|kind| self.files(kind, name, &["xml"]))
-            .find(|path| {
-                std::fs::read_to_string(path).is_ok_and(|text| {
-                    roxmltree::Document::parse(&text)
-                        .is_ok_and(|doc| doc.root_element().has_tag_name("adaptive-icon"))
-                })
-            })
+            .find_map(|kind| self.file(kind, name, LAYER_EXTENSIONS))
             .ok_or_else(|| {
                 Error::InvalidInput(format!(
-                    "no adaptive icon named {name} in {}; expected \
-                     mipmap-anydpi-v26/{name}.xml holding <adaptive-icon>",
+                    "no icon named {name} in {}; expected mipmap-anydpi-v26/{name}.xml holding \
+                     <adaptive-icon>",
                     self.res.display()
                 ))
             })?;
+        let not_adaptive = || {
+            Error::InvalidInput(format!(
+                "{} is the {name} an API 26+ device picks, and it is not an <adaptive-icon>",
+                found.display()
+            ))
+        };
+        if found.extension().is_none_or(|ext| ext != "xml") {
+            return Err(not_adaptive());
+        }
         let text = read(&found)?;
         let document = roxmltree::Document::parse(&text)?;
+        if !document.root_element().has_tag_name("adaptive-icon") {
+            return Err(not_adaptive());
+        }
         let layer = |tag: &str| -> Result<Option<PreviewLayer>> {
             document
                 .root_element()
                 .children()
                 .find(|node| node.has_tag_name(tag))
                 .map(|node| {
-                    self.layer(node, 0)
+                    self.layer(node, 0, FULL_LAYER)
                         .map_err(|error| in_file(&found, &format!("<{tag}>"), error))
                 })
                 .transpose()
@@ -587,9 +612,10 @@ impl Resources {
     }
 
     /// A `<background>`, `<foreground>`, `<monochrome>`, or `<inset>`
-    /// element: its `android:drawable`, or the one drawable inside it.
-    /// `depth` counts the insets and references already followed.
-    fn layer(&self, node: roxmltree::Node, depth: usize) -> Result<PreviewLayer> {
+    /// element: its `android:drawable`, or the one drawable inside it, drawn
+    /// within `bounds`. `depth` counts the insets and references already
+    /// followed.
+    fn layer(&self, node: roxmltree::Node, depth: usize, bounds: Bounds) -> Result<PreviewLayer> {
         if depth > MAX_DRAWABLE_NESTING {
             return Err(Error::InvalidInput(format!(
                 "drawables nest more than {MAX_DRAWABLE_NESTING} deep; is an inset referring \
@@ -597,54 +623,54 @@ impl Resources {
             )));
         }
         match node.attribute((ANDROID, "drawable")) {
-            Some(reference) => self.reference(reference, depth + 1),
+            Some(reference) => self.reference(reference, depth + 1, bounds),
             None => {
                 let inline = node
                     .children()
                     .find(roxmltree::Node::is_element)
                     .ok_or_else(|| Error::InvalidInput("has no drawable".to_owned()))?;
-                self.element(inline, depth + 1)
+                self.element(inline, depth + 1, bounds)
             }
         }
     }
 
-    /// A drawable written inline or as the root of its own file.
-    fn element(&self, node: roxmltree::Node, depth: usize) -> Result<PreviewLayer> {
+    /// A drawable written inline or as the root of its own file, drawn
+    /// within `bounds`.
+    fn element(&self, node: roxmltree::Node, depth: usize, bounds: Bounds) -> Result<PreviewLayer> {
         match node.tag_name().name() {
             "inset" => {
-                let mut layer = self.layer(node, depth)?;
+                // A percentage is of the bounds the inset is drawn in, which
+                // an outer inset has already narrowed; a dimension is fixed.
+                let [left, top, right, bottom] = bounds;
+                let (width, height) = (right - left, bottom - top);
                 let all = node.attribute((ANDROID, "inset"));
-                let mut outer = [0.0; 4];
+                let mut margins = [0.0; 4];
                 for (side, name) in ["insetLeft", "insetTop", "insetRight", "insetBottom"]
                     .iter()
                     .enumerate()
                 {
                     if let Some(value) = node.attribute((ANDROID, *name)).or(all) {
-                        outer[side] = inset_fraction(value)?;
+                        let along = if side % 2 == 0 { width } else { height };
+                        margins[side] = inset_dp(value, along)?;
                     }
                 }
-                // An inset inside an inset is measured from the bounds the
-                // outer one leaves.
-                let width = 1.0 - outer[0] - outer[2];
-                let height = 1.0 - outer[1] - outer[3];
-                let inner = layer.inset;
-                layer.inset = [
-                    outer[0] + width * inner[0],
-                    outer[1] + height * inner[1],
-                    outer[2] + width * inner[2],
-                    outer[3] + height * inner[3],
+                let inner = [
+                    left + margins[0],
+                    top + margins[1],
+                    right - margins[2],
+                    bottom - margins[3],
                 ];
-                Ok(layer)
+                self.layer(node, depth, inner)
             }
             "vector" => {
                 let drawable = vector_xml::read_node(node, &|value| self.color(value))?;
-                Ok(PreviewLayer::from_source(Source::Vector(drawable)))
+                Ok(PreviewLayer::from_source(Source::Vector(drawable)).within(bounds))
             }
             "color" => {
                 let value = node.attribute((ANDROID, "color")).ok_or_else(|| {
                     Error::InvalidInput("<color> has no android:color".to_owned())
                 })?;
-                self.solid(value)
+                Ok(self.solid(value)?.within(bounds))
             }
             other => Err(Error::InvalidInput(format!(
                 "a <{other}> drawable is not supported by preview; use a vector, an image, a \
@@ -653,9 +679,9 @@ impl Resources {
         }
     }
 
-    fn reference(&self, reference: &str, depth: usize) -> Result<PreviewLayer> {
+    fn reference(&self, reference: &str, depth: usize, bounds: Bounds) -> Result<PreviewLayer> {
         if reference.starts_with('#') || reference.starts_with("@color/") {
-            return self.solid(reference);
+            return Ok(self.solid(reference)?.within(bounds));
         }
         let (kind, name) = reference
             .strip_prefix('@')
@@ -669,26 +695,24 @@ impl Resources {
                      @color resource or a color"
                 ))
             })?;
-        let path = self
-            .file(kind, name, &["xml", "png", "webp", "jpg", "jpeg"])
-            .ok_or_else(|| {
-                Error::InvalidInput(format!(
-                    "{reference} does not resolve to a file in {}/{kind}*/",
-                    self.res.display()
-                ))
-            })?;
+        let path = self.file(kind, name, LAYER_EXTENSIONS).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "{reference} does not resolve to a file in {}/{kind}*/",
+                self.res.display()
+            ))
+        })?;
         let in_this = |error| in_file(&path, reference, error);
         if path.extension().is_some_and(|ext| ext == "xml") {
             let text = read(&path)?;
             let document = roxmltree::Document::parse(&text).map_err(|e| in_this(e.into()))?;
-            self.element(document.root_element(), depth)
+            self.element(document.root_element(), depth, bounds)
                 .map_err(in_this)
         } else {
             let data = std::fs::read(&path).map_err(|source| Error::Read {
                 path: path.clone(),
                 source,
             })?;
-            PreviewLayer::image(&data).map_err(in_this)
+            Ok(PreviewLayer::image(&data).map_err(in_this)?.within(bounds))
         }
     }
 
@@ -772,26 +796,28 @@ fn rank(dir: &str, kind: &str) -> Option<Rank> {
     Some((density, version))
 }
 
-/// An inset as a fraction of the 108dp layer: a percentage, or a dimension
-/// in dp.
-fn inset_fraction(value: &str) -> Result<f32> {
+/// An inset in dp: a percentage of `along`, the extent of the bounds it
+/// insets, or a dimension in dp.
+fn inset_dp(value: &str, along: f32) -> Result<f32> {
     let value = value.trim();
     let parsed = if let Some(percent) = value.strip_suffix('%') {
-        percent.parse::<f32>().ok().map(|percent| percent / 100.0)
+        percent
+            .parse::<f32>()
+            .ok()
+            .filter(|percent| (0.0..50.0).contains(percent))
+            .map(|percent| percent / 100.0 * along)
     } else {
         value
             .strip_suffix("dp")
             .or_else(|| value.strip_suffix("dip"))
             .and_then(|dp| dp.parse::<f32>().ok())
-            .map(|dp| dp / ADAPTIVE_ICON_SIZE)
+            .filter(|dp| (0.0..ADAPTIVE_ICON_SIZE / 2.0).contains(dp))
     };
-    parsed
-        .filter(|fraction| fraction.is_finite() && (0.0..0.5).contains(fraction))
-        .ok_or_else(|| {
-            Error::InvalidInput(format!(
-                "cannot preview inset {value:?}; use a percentage or a dp dimension"
-            ))
-        })
+    parsed.ok_or_else(|| {
+        Error::InvalidInput(format!(
+            "cannot preview inset {value:?}; use a percentage or a dp dimension"
+        ))
+    })
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -928,6 +954,27 @@ mod tests {
         );
         let icon = AdaptiveIcon::read(res.path(), "ic_launcher").unwrap();
         assert_eq!(icon.foreground.inset, [0.375; 4]);
+
+        // A fixed 9dp inset inside a 25% one keeps its 9dp.
+        xml(
+            "drawable/inner.xml",
+            r##"<inset xmlns:android="http://schemas.android.com/apk/res/android"
+                android:drawable="#FF0000" android:inset="9dp"/>"##,
+        );
+        let icon = AdaptiveIcon::read(res.path(), "ic_launcher").unwrap();
+        assert_eq!(icon.foreground.inset, [(27.0 + 9.0) / 108.0; 4]);
+
+        // The icon an API 26+ device picks must be the adaptive one.
+        xml(
+            "mipmap-anydpi-v33/ic_launcher.xml",
+            r##"<vector xmlns:android="http://schemas.android.com/apk/res/android"
+                android:viewportWidth="1" android:viewportHeight="1"/>"##,
+        );
+        let error = AdaptiveIcon::read(res.path(), "ic_launcher").err().unwrap();
+        assert!(
+            error.to_string().contains("not an <adaptive-icon>"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -988,10 +1035,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_insets_as_a_fraction_of_the_layer() {
-        assert!((inset_fraction("16.7%").unwrap() - 0.167).abs() < 1e-6);
-        assert!((inset_fraction("18dp").unwrap() - 18.0 / 108.0).abs() < 1e-6);
-        assert!(inset_fraction("@dimen/inset").is_err());
-        assert!(inset_fraction("60%").is_err());
+    fn reads_insets_as_a_share_of_their_bounds_or_fixed_dp() {
+        assert!((inset_dp("25%", 54.0).unwrap() - 13.5).abs() < 1e-6);
+        assert!((inset_dp("18dp", 54.0).unwrap() - 18.0).abs() < 1e-6);
+        assert!(inset_dp("@dimen/inset", 108.0).is_err());
+        assert!(inset_dp("60%", 108.0).is_err());
     }
 }

@@ -48,7 +48,7 @@ pub(crate) fn read_node(root: Node, color: &ColorResolver) -> Result<VectorDrawa
             "<vector> viewport must be larger than zero".to_owned(),
         ));
     }
-    let mut children = nodes(root, color)?;
+    let mut children = nodes(root, color, 0)?;
     let alpha = optional(root, "alpha", 1.0)?;
     if alpha != 1.0 {
         let mut group = VectorGroup::new(children);
@@ -64,12 +64,22 @@ pub(crate) fn read_node(root: Node, color: &ColorResolver) -> Result<VectorDrawa
     })
 }
 
-fn nodes(parent: Node, color: &ColorResolver) -> Result<Vec<VectorNode>> {
+/// How deep groups may nest. Every level can hold a clip the renderer keeps a
+/// full-size mask for, so the bound caps the memory a preview takes; real
+/// drawables nest a handful of levels.
+const MAX_GROUP_DEPTH: usize = 32;
+
+fn nodes(parent: Node, color: &ColorResolver, depth: usize) -> Result<Vec<VectorNode>> {
+    if depth > MAX_GROUP_DEPTH {
+        return Err(Error::InvalidInput(format!(
+            "groups nest more than {MAX_GROUP_DEPTH} deep"
+        )));
+    }
     let mut out = Vec::new();
     for child in parent.children().filter(Node::is_element) {
         match child.tag_name().name() {
             "group" => {
-                let mut group = VectorGroup::new(nodes(child, color)?);
+                let mut group = VectorGroup::new(nodes(child, color, depth + 1)?);
                 group.rotation = optional(child, "rotation", 0.0)?;
                 group.pivot_x = optional(child, "pivotX", 0.0)?;
                 group.pivot_y = optional(child, "pivotY", 0.0)?;

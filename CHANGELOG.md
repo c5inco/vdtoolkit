@@ -14,9 +14,9 @@ follow [Semantic Versioning](https://semver.org/).
   ships, and, when there is a monochrome layer, the themed icon Android 13+
   tints, each labelled. It takes the same layer flags as `adaptive`
   (`--foreground`, `--background`, `--background-color`, `--monochrome`, their
-  `-image` variants, `--fit`, and `--background-fit`), printing the same
-  findings, or reads an icon already written into a `res/` directory with
-  `--res` and `--name`: vector drawables, PNG, WebP, and JPEG layers, colors
+  `-image` variants, `--fit`, `--fit-to`, and `--background-fit`), placing
+  the layers and printing the findings `adaptive` would, or reads an icon
+  already written into a `res/` directory with `--res` and `--name`: vector drawables, PNG, WebP, and JPEG layers, colors
   and `@color/` references, and `<inset>` layers as Android Studio writes
   them. Anything a drawable can say that preview cannot draw, such as a tint
   or a sweep gradient, is refused rather than left out. `--safe-zone` outlines

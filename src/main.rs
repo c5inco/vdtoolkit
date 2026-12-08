@@ -300,6 +300,11 @@ struct PreviewArgs {
     /// artwork is scaled to fit, as for `adaptive`. Defaults to 108.
     #[arg(long, conflicts_with = "res")]
     fit: Option<f32>,
+    /// What --fit scales into its square and centers, as for `adaptive`:
+    /// `viewbox`, the default, or `content`, which centers the painted
+    /// content of the foreground and monochrome on one shared placement.
+    #[arg(long, value_enum, value_name = "TARGET", conflicts_with = "res")]
+    fit_to: Option<FitToArg>,
     /// Read the icon from an Android `res/` directory instead of from layer
     /// files: `mipmap-anydpi-v26/<name>.xml` and the drawables, images, and
     /// colors it refers to, as `adaptive` or Android Studio writes them. Each
@@ -330,7 +335,8 @@ struct PreviewArgs {
     /// PNG file to write the contact sheet to.
     #[arg(short, long, value_name = "PNG")]
     output: PathBuf,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long, conflicts_with = "res")]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
@@ -1565,9 +1571,9 @@ fn preview_layers(args: &PreviewArgs) -> Result<Option<vdtoolkit::AdaptiveIcon>>
     }
     let fit = foreground_fit(
         args.fit,
-        None,
+        args.fit_to,
         args.foreground.is_some() || args.monochrome.is_some(),
-        false,
+        args.foreground_image.is_some() || args.monochrome_image.is_some(),
     )?;
     check_background_fit(args.background_fit, args.background.as_deref())?;
     let conversion = Conversion {
@@ -1587,13 +1593,31 @@ fn preview_layers(args: &PreviewArgs) -> Result<Option<vdtoolkit::AdaptiveIcon>>
         print_diagnostics(path, &diagnostics, &[]);
         PreviewLayer::image(&data)
     };
-    let foreground = match (&args.foreground, &args.foreground_image) {
-        (Some(path), _) => vector(
-            path,
-            Fit::contain(fit),
-            IconKind::AdaptiveForeground,
-            "--foreground-image",
-        ),
+    // The foreground and monochrome SVGs are converted before either is
+    // placed, because under --fit-to content they share one placement, as
+    // in `adaptive`.
+    let foreground_svg = args
+        .foreground
+        .as_ref()
+        .map(|path| (path, convert_layer(conversion, path, "--foreground-image")));
+    let monochrome_svg = args
+        .monochrome
+        .as_ref()
+        .map(|path| (path, convert_layer(conversion, path, "--monochrome-image")));
+    let layer_fit = shared_fit(
+        Fit::contain(fit),
+        args.fit_to.map_or(FitTo::ViewBox, FitTo::from),
+        foreground_svg
+            .iter()
+            .chain(&monochrome_svg)
+            .filter_map(|(_, asset)| asset.as_ref()),
+    );
+    let placed = |(path, asset): (&PathBuf, Option<Asset>)| {
+        place_layer(path, asset?, layer_fit, IconKind::AdaptiveForeground)
+            .map(|asset| PreviewLayer::vector(&asset))
+    };
+    let foreground = match (foreground_svg, &args.foreground_image) {
+        (Some(svg), _) => placed(svg),
         (None, Some(path)) => Some(image(path, LayerKind::Foreground)?),
         (None, None) => unreachable!("checked above"),
     };
@@ -1614,14 +1638,8 @@ fn preview_layers(args: &PreviewArgs) -> Result<Option<vdtoolkit::AdaptiveIcon>>
         )),
         (None, None, None) => unreachable!("checked above"),
     };
-    let monochrome = match (&args.monochrome, &args.monochrome_image) {
-        (Some(path), _) => vector(
-            path,
-            Fit::contain(fit),
-            IconKind::AdaptiveForeground,
-            "--monochrome-image",
-        )
-        .map(Some),
+    let monochrome = match (monochrome_svg, &args.monochrome_image) {
+        (Some(svg), _) => placed(svg).map(Some),
         (None, Some(path)) => Some(Some(image(path, LayerKind::Foreground)?)),
         (None, None) => Some(None),
     };

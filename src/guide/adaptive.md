@@ -115,8 +115,8 @@ vdt preview --foreground logo.svg --background-color '#3DDC84' \
 vdt preview --res app/src/main/res --safe-zone -o preview.png
 ```
 
-It takes the same layer flags and `--fit` as `adaptive`, so you can try fits
-without writing into `res/`. `--res` reads `mipmap-anydpi-v26/<name>.xml` and
+It takes the same layer flags, `--fit`, and `--fit-to` as `adaptive`, so you
+can try fits without writing into `res/`. `--res` reads `mipmap-anydpi-v26/<name>.xml` and
 what it refers to instead, which also previews an icon Android Studio wrote;
 `--name` picks another icon, such as `ic_launcher_round`. `--safe-zone`
 outlines the 66dp circle key content belongs inside. Check that the mark is

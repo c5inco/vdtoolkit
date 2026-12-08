@@ -97,6 +97,79 @@ fn previewing_svgs_and_the_res_adaptive_wrote_from_them_draws_the_same_sheet() {
 }
 
 #[test]
+fn fit_to_content_previews_what_adaptive_writes_with_one_shared_placement() {
+    // Art in the top-left of its viewBox, and a monochrome holding only part
+    // of it. Placed on its own, the monochrome's dot would be centred; on the
+    // shared placement it stays where it sits in the foreground.
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("fg.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <rect x="10" y="10" width="30" height="30" fill="#FFFFFF"/>
+        <rect x="30" y="30" width="10" height="10" fill="#1B5E20"/></svg>"##,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("mono.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <rect x="30" y="30" width="10" height="10" fill="#000000"/></svg>"##,
+    )
+    .unwrap();
+    let layers = |to: &'static str| {
+        [
+            "--foreground",
+            "fg.svg",
+            "--background-color",
+            "#0D47A1",
+            "--monochrome",
+            "mono.svg",
+            "--fit",
+            "60",
+            "--fit-to",
+            to,
+        ]
+    };
+    succeeds(
+        &[&["adaptive"], &layers("content")[..], &["-o", "res"]].concat(),
+        dir,
+    );
+    succeeds(
+        &[&["preview"], &layers("content")[..], &["-o", "svgs.png"]].concat(),
+        dir,
+    );
+    succeeds(&["preview", "--res", "res", "-o", "res.png"], dir);
+    let from_svgs = fs::read(dir.join("svgs.png")).unwrap();
+    assert_eq!(from_svgs, fs::read(dir.join("res.png")).unwrap());
+    // And --fit-to reaches preview: the viewBox placement draws another sheet.
+    succeeds(
+        &[&["preview"], &layers("viewbox")[..], &["-o", "box.png"]].concat(),
+        dir,
+    );
+    assert_ne!(from_svgs, fs::read(dir.join("box.png")).unwrap());
+    // A raster layer cannot follow the move, as adaptive says.
+    let output = vdt(
+        &[
+            "preview",
+            "--foreground-image",
+            "fg.png",
+            "--background-color",
+            "#000",
+            "--fit-to",
+            "content",
+            "-o",
+            "x.png",
+        ],
+        dir,
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("--fit-to places vector artwork"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn reads_a_studio_icon_with_an_inset_bitmap_and_a_color_reference() {
     let temp = tempfile::tempdir().unwrap();
     let res = temp.path().join("res");

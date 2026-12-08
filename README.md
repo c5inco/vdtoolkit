@@ -133,7 +133,7 @@ Every layer is validated before any file is written, leaving the output director
 
 #### Previewing a launcher icon
 
-`preview` renders the icon the way launchers show it, as one PNG contact sheet: the whole 108dp layer with what masks cut away shaded, the icon under the circle, squircle, and rounded-square masks AOSP ships, and, with a monochrome layer, the themed icon Android 13+ tints. It takes the same layer flags as `adaptive` (`--foreground`, `--background`, `--background-color`, `--monochrome`, the `-image` variants, `--fit`, `--background-fit`), or reads an icon already in a `res/` directory with `--res`, including one Android Studio wrote. `--safe-zone` outlines the 66dp circle on every tile and `--size` sets the pixels across each masked icon (192 by default).
+`preview` renders the icon the way launchers show it, as one PNG contact sheet: the whole 108dp layer with what masks cut away shaded, the icon under the circle, squircle, and rounded-square masks AOSP ships, and, with a monochrome layer, the themed icon Android 13+ tints. It takes the same layer flags as `adaptive` (`--foreground`, `--background`, `--background-color`, `--monochrome`, the `-image` variants, `--fit`, `--fit-to`, `--background-fit`), or reads an icon already in a `res/` directory with `--res`, including one Android Studio wrote. `--safe-zone` outlines the 66dp circle on every tile and `--size` sets the pixels across each masked icon (192 by default).
 
 ```sh
 vdt preview --foreground logo.svg --background-color '#3DDC84' --monochrome logo.svg \

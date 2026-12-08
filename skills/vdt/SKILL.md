@@ -36,19 +36,21 @@ install it, say what you would have generated and leave it to them.
 With their agreement, install a release binary into `~/.local/bin`. Assets
 are named `vdtoolkit-<tag>-<target>.tar.gz`, each with a `.sha256` beside it;
 targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
-`x86_64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. On macOS or Linux,
-verify the checksum before extracting; the chain stops at the first failure:
+`x86_64-unknown-linux-gnu` (glibc only), and `x86_64-pc-windows-msvc`. On a
+host none of these fits, such as musl Linux or arm64 Linux, build from source
+as below. On macOS or Linux, verify the checksum before extracting; the chain
+runs in a subshell and stops at the first failure:
 
 ```sh
 tag=$(gh release view --repo c5inco/vdtoolkit --json tagName -q .tagName)  # or pick from the releases page
 target=aarch64-apple-darwin  # set to this host's target from the list above (uname -sm)
 name="vdtoolkit-$tag-$target"
 base="https://github.com/c5inco/vdtoolkit/releases/download/$tag"
-dir=$(mktemp -d) && cd "$dir" &&
+(dir=$(mktemp -d) && cd "$dir" &&
   curl -fsSLO "$base/$name.tar.gz" && curl -fsSLO "$base/$name.tar.gz.sha256" &&
   shasum -a 256 -c "$name.tar.gz.sha256" &&  # Linux: sha256sum -c
   tar -xzf "$name.tar.gz" &&
-  mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt
+  mkdir -p ~/.local/bin && install -m 755 "$name/vdt" ~/.local/bin/vdt)
 ```
 
 On Windows the archive holds `vdt.exe`: verify it against the `.sha256` with

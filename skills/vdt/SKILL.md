@@ -29,8 +29,9 @@ If the installed `vdt` has no `guide` command, it predates it: use
 
 ## If vdt is not installed
 
-First run `"$HOME/.local/bin/vdt" --version`. If that works, vdt is only
-missing from `PATH`: skip to adding the directory to `PATH` below.
+On macOS or Linux, first run `"$HOME/.local/bin/vdt" --version`; on Windows,
+try `vdt.exe` in the directory it was installed to before. If that works, vdt
+is only missing from `PATH`: skip to adding the directory to `PATH` below.
 
 Otherwise stop and ask the user whether to install it. Do not fall back to
 writing `<vector>` XML or `ImageVector` code yourself. If they cannot or will
@@ -80,7 +81,9 @@ To check that a foreground or notification icon is centred, read
 `metrics.content_bounds` in the `vdt inspect --as ...` report. (A background
 fitted with `cover` can overflow the layer, and its bounds do not account for
 that crop.) For an SVG that converts, the bounds are in dp on the icon's
-canvas, so compare its left and right margins and its top and bottom margins.
+canvas, so compare `left` with `viewport_width - right` and `top` with
+`viewport_height - bottom` (not `width`, which is pixels for a raster layer).
+`null` bounds mean nothing is painted.
 An SVG that cannot convert is not fitted, so its bounds are in its own
 viewport units. The bounds are a first check: they ignore clip paths and are
 clamped to the source viewport before fitting, so preview clipped artwork,

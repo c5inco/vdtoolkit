@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+  <!--
+    The band of `elliptical_thin.svg` on a 714:1 ellipse, which puts the
+    group's scale at 0.0014. `optimize` used to round that to 0.001 without
+    re-scaling the path inside the group, which shrank the painted square to
+    its middle 70%, leaving the top and bottom edges blank.
+  -->
+  <defs>
+    <radialGradient id="r" gradientUnits="userSpaceOnUse" cx="0.0168" cy="12" r="4"
+      gradientTransform="scale(714.2857 1)">
+      <stop offset="0" stop-color="#159A55"/>
+      <stop offset=".5" stop-color="#159A55"/>
+      <stop offset=".5" stop-color="#C52A54"/>
+      <stop offset="1" stop-color="#C52A54"/>
+    </radialGradient>
+  </defs>
+  <path d="M0 0H24V24H0Z" fill="url(#r)"/>
+</svg>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+  <!--
+    A 10000:1 ellipse, centred on the canvas, four units tall. `cx` is
+    pre-divided by the factor the transform multiplies by, as in
+    `elliptical_collapse.svg`, so the gradient lands in view.
+
+    At this eccentricity the short axis cancels to zero in f32 arithmetic,
+    which used to paint the whole drawable with the last stop. The lowering
+    now takes the short axis from the determinant, in f64. The inner band is
+    two units either side of y = 12 and runs the width of the canvas.
+  -->
+  <defs>
+    <radialGradient id="r" gradientUnits="userSpaceOnUse" cx="0.0012" cy="12" r="4"
+      gradientTransform="scale(10000 1)">
+      <stop offset="0" stop-color="#159A55"/>
+      <stop offset=".5" stop-color="#159A55"/>
+      <stop offset=".5" stop-color="#C52A54"/>
+      <stop offset="1" stop-color="#C52A54"/>
+    </radialGradient>
+  </defs>
+  <path d="M0 0H24V24H0Z" fill="url(#r)"/>
+</svg>

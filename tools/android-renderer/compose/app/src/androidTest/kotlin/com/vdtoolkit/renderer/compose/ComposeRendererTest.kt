@@ -98,6 +98,31 @@ class ComposeRendererTest {
         assertPixel(pixels, 20, 20, 0xFFC52A54)
     }
 
+    // The two gradients the lowering works out in f64: a group scaled by 0.001
+    // around a path twenty-four thousand units tall, and an end point at 1e25.
+
+    @Test
+    fun thinEllipseKeepsItsBand() {
+        if (!requireApi24Drawable("elliptical_thin")) return
+        val pixels = render("elliptical_thin")
+        assertPixel(pixels, 120, 120, 0xFF159A55) // band, at the centre
+        assertPixel(pixels, 12, 120, 0xFF159A55)  // band, at the left edge
+        assertPixel(pixels, 228, 120, 0xFF159A55) // band, at the right edge
+        assertPixel(pixels, 120, 105, 0xFF159A55) // band, near its top
+        assertPixel(pixels, 120, 135, 0xFF159A55) // band, near its bottom
+        assertPixel(pixels, 120, 85, 0xFFC52A54)  // above the band
+        assertPixel(pixels, 120, 155, 0xFFC52A54) // below the band
+    }
+
+    @Test
+    fun longLinearGradientPaintsItsFirstStop() {
+        if (!requireApi24Drawable("long_linear_gradient")) return
+        val pixels = render("long_linear_gradient")
+        assertPixel(pixels, 20, 20, 0xFF159A55)
+        assertPixel(pixels, 120, 120, 0xFF159A55)
+        assertPixel(pixels, 220, 220, 0xFF159A55)
+    }
+
     // Diagnostics: isolate what makes Compose drop an outer clip-path.
     // Both expect the platform result: red clipped at x=21, green clipped at x=21.
 

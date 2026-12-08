@@ -263,9 +263,10 @@ pub(crate) fn fit_square(drawable: &mut VectorDrawable, canvas: f32, fit: Fit) -
 /// source viewport in canvas units.
 ///
 /// The drawable is rendered rather than measured, so the source's own clips
-/// and masks count, and paint they already hide does not need a clip. A pixel
-/// within one pixel of the viewport's edge is the antialiased edge of art that
-/// touches it, not overflow.
+/// and masks count, and paint they already hide does not need a clip. Any
+/// paint at all in a pixel wholly outside the viewport counts, however faint:
+/// antialiasing never reaches such a pixel from art that only touches the
+/// edge, so only paint past it can.
 fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
     let canvas = drawable.viewport_width;
     if viewport.left <= 0.0
@@ -280,19 +281,22 @@ fn paints_outside(drawable: &VectorDrawable, viewport: Bounds) -> bool {
         return false;
     };
     let pixel = canvas / size as f32;
+    // Rounding in the placement must not put a pixel that only touches the
+    // edge outside it.
+    let slack = pixel / 1000.0;
     pixmap
         .pixels()
         .iter()
         .enumerate()
-        .filter(|(_, color)| color.alpha() > PAINTED_ALPHA)
+        .filter(|(_, color)| color.alpha() > 0)
         .any(|(index, _)| {
             let index = index as u32;
-            let x = ((index % size) as f32 + 0.5) * pixel;
-            let y = ((index / size) as f32 + 0.5) * pixel;
-            x < viewport.left - pixel
-                || x > viewport.right + pixel
-                || y < viewport.top - pixel
-                || y > viewport.bottom + pixel
+            let x = (index % size) as f32 * pixel;
+            let y = (index / size) as f32 * pixel;
+            x + pixel <= viewport.left + slack
+                || x >= viewport.right - slack
+                || y + pixel <= viewport.top + slack
+                || y >= viewport.bottom - slack
         })
 }
 

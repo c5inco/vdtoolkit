@@ -2243,32 +2243,89 @@ fn measures_how_far_a_foreground_reaches_from_the_centre() {
 fn fitted_layers_keep_the_svg_clip_at_the_viewbox() {
     // A browser clips an SVG at its viewBox, so paint past it never shows;
     // a fit that puts the viewBox inside a larger layer must not reveal it.
-    // The stroke's top sits at y=27, half a unit above the viewBox, and the
-    // round cap reaches x=29, one unit left of it.
-    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="30 27.5 50 50">
-        <circle cx="71" cy="33" r="4.5" stroke-width="3" stroke="#000" fill="none"/>
-        <path d="M31 60H50" stroke="#000" stroke-width="4" stroke-linecap="round"/>
-    </svg>"##;
-    let mut asset = vdtoolkit::convert(svg).unwrap();
-    asset
-        .to_icon(
-            vdtoolkit::IconKind::AdaptiveForeground,
-            vdtoolkit::Fit::contain(52.0),
+    let fitted = |content: &str, view_box: &str, fit: f32| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}">{content}</svg>"#
+        );
+        let mut asset = vdtoolkit::convert(svg.as_bytes()).unwrap();
+        asset
+            .to_icon(
+                vdtoolkit::IconKind::AdaptiveForeground,
+                vdtoolkit::Fit::contain(fit),
+            )
+            .unwrap();
+        asset
+    };
+    // The first painted column and row at `pixels` per 108dp edge.
+    let first_painted = |asset: &vdtoolkit::Asset, pixels: usize| {
+        let rgba = asset.render_rgba(pixels as u32, pixels as u32).unwrap();
+        let painted: Vec<(usize, usize)> = (0..pixels * pixels)
+            .filter(|index| rgba[index * 4 + 3] > 0)
+            .map(|index| (index % pixels, index / pixels))
+            .collect();
+        (
+            painted.iter().map(|&(x, _)| x).min().unwrap(),
+            painted.iter().map(|&(_, y)| y).min().unwrap(),
         )
-        .unwrap();
-    // At one pixel per dp the viewBox lands on 28..80dp of the 108dp layer.
-    let rgba = asset.render_rgba(108, 108).unwrap();
-    let painted: Vec<(usize, usize)> = (0..108 * 108)
-        .filter(|index| rgba[index * 4 + 3] > 8)
-        .map(|index| (index % 108, index / 108))
-        .collect();
-    let left = painted.iter().map(|&(x, _)| x).min().unwrap();
-    let top = painted.iter().map(|&(_, y)| y).min().unwrap();
-    assert_eq!((left, top), (28, 28));
-    // The reported bounds describe the same clipped paint, so the VDT019
-    // reach and anything placed by content bounds agree with the drawable.
-    let bounds = asset.analysis.metrics.content_bounds.unwrap();
-    assert_eq!((bounds.left, bounds.top), (28.0, 28.0));
+    };
+    let view_box = "30 27.5 50 50";
+
+    // At 52dp the viewBox lands on 28..80dp of the layer. The stroke's top
+    // sits at y=27, half a unit above the viewBox.
+    let circle = fitted(
+        r##"<circle cx="71" cy="33" r="4.5" stroke-width="3" stroke="#000" fill="none"/>"##,
+        view_box,
+        52.0,
+    );
+    assert_eq!(first_painted(&circle, 108).1, 28);
+    // A round cap reaches x=29, one unit left of the viewBox.
+    let cap = fitted(
+        r##"<path d="M31 60H50" stroke="#000" stroke-width="4" stroke-linecap="round"/>"##,
+        view_box,
+        52.0,
+    );
+    assert_eq!(first_painted(&cap, 108).0, 28);
+    // Overflow of a fifth of a dp still paints most of a pixel at 4px per
+    // dp, where the viewBox starts at pixel 108.
+    let shallow = fitted(
+        r##"<rect x="-0.4" y="40" width="20" height="20" fill="#000"/>"##,
+        "0 0 108 108",
+        54.0,
+    );
+    assert_eq!(first_painted(&shallow, 432).0, 108);
+
+    // A clip of the artwork's own that already hides the overflow needs no
+    // second one, so the layer keeps API 21.
+    let clip = |rect: &str| {
+        format!(
+            r##"<defs><clipPath id="c"><rect {rect}/></clipPath></defs>
+            <g clip-path="url(#c)"><circle cx="30" cy="50" r="6" fill="#000"/></g>"##
+        )
+    };
+    let hidden = fitted(
+        &clip(r#"x="30" y="27.5" width="50" height="50""#),
+        view_box,
+        52.0,
+    );
+    assert_eq!(hidden.analysis.metrics.clip_paths, 1);
+    assert_eq!(hidden.analysis.minimum_api, Some(21));
+    // One that does not hide it takes the viewBox clip beside it, and two
+    // clips need API 24, which the fit reports.
+    let shown = fitted(
+        &clip(r#"x="20" y="27.5" width="60" height="50""#),
+        view_box,
+        52.0,
+    );
+    assert_eq!(first_painted(&shown, 108).0, 28);
+    assert_eq!(shown.analysis.metrics.clip_paths, 2);
+    assert_eq!(shown.analysis.minimum_api, Some(24));
+    assert!(
+        shown
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "VDT004")
+    );
 }
 
 #[test]

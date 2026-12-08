@@ -249,9 +249,21 @@ impl Asset {
         }
         let flattening =
             notification::whiten(&mut self.drawable, std::mem::take(&mut self.whitening));
-        // Flattening a gradient to solid white can lower the minimum API,
-        // which the fit measures again.
         self.fit_canvas(notification::NOTIFICATION_ICON_SIZE, fit);
+        // Flattening a gradient to solid white can lower the minimum API, and
+        // only the clip the fit can add raises it.
+        self.analysis.minimum_api = self
+            .analysis
+            .minimum_api
+            .map(|_| self.drawable.minimum_api());
+        self.analysis.diagnostics.retain(|diagnostic| {
+            diagnostic.code.as_str() != DiagnosticCode::ApiLevelRequirement.as_str()
+        });
+        if self.analysis.minimum_api.is_some() {
+            self.analysis
+                .diagnostics
+                .extend(vector::api_level_note(&self.drawable));
+        }
         Ok(flattening)
     }
 
@@ -282,16 +294,20 @@ impl Asset {
             bounds.right = bounds.right * scale + dx;
             bounds.bottom = bounds.bottom * scale + dy;
         }
-        // The fit clips paint past the source viewport once the canvas would
-        // show it, and that clip can raise the minimum API.
-        self.analysis.minimum_api = self
-            .analysis
-            .minimum_api
-            .map(|_| self.drawable.minimum_api());
-        self.analysis.diagnostics.retain(|diagnostic| {
-            diagnostic.code.as_str() != DiagnosticCode::ApiLevelRequirement.as_str()
-        });
-        if self.analysis.minimum_api.is_some() {
+        // A clip beside the artwork's own clips needs API 24 in a drawable.
+        // The fit only ever raises the level, so a draw-target asset, which
+        // needs API 29 for a blend mode or none at all, keeps its own.
+        let level = self.drawable.minimum_api();
+        if clipped
+            && self
+                .analysis
+                .minimum_api
+                .is_some_and(|current| level > current)
+        {
+            self.analysis.minimum_api = Some(level);
+            self.analysis.diagnostics.retain(|diagnostic| {
+                diagnostic.code.as_str() != DiagnosticCode::ApiLevelRequirement.as_str()
+            });
             self.analysis
                 .diagnostics
                 .extend(vector::api_level_note(&self.drawable));

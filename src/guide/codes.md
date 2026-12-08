@@ -118,9 +118,8 @@ size. To remove it, bake every mapping into both the path geometry and the
 gradient coordinates, in `userSpaceOnUse` units, with no transforms left and
 the viewBox equal to the size. A linear gradient's axis can always be
 recomputed exactly, but a radial gradient stays exact only while the mapping
-keeps it circular. An
-elliptical radial gradient cannot be made circular without changing how it
-looks: ask the user, or convert without `--strict`.
+keeps it circular. An elliptical radial gradient cannot be made circular
+without changing how it looks: ask the user, or convert without `--strict`.
 
 ## VDT012: unsupported stroke transform
 

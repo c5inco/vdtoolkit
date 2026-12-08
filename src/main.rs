@@ -776,11 +776,15 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
         && args.foreground.is_none()
         && args.monochrome.is_none()
     {
-        return Err(Error::InvalidInput(
-            "--fit and --fit-to place vector artwork, and vdt cannot scale a raster layer without resampling \
+        let flag = if args.fit.is_some() {
+            "--fit"
+        } else {
+            "--fit-to"
+        };
+        return Err(Error::InvalidInput(format!(
+            "{flag} places vector artwork, and vdt cannot scale a raster layer without resampling \
              it; draw the image with its artwork already inside the 66dp safe zone"
-                .to_owned(),
-        ));
+        )));
     }
     let fit = args.fit.unwrap_or(vdtoolkit::ADAPTIVE_ICON_SIZE);
     if !(fit > 0.0 && fit <= vdtoolkit::ADAPTIVE_ICON_SIZE) {
@@ -1549,8 +1553,7 @@ fn report(args: ReportArgs, inspect: bool) -> Result<Outcome> {
     }
     if args.fit_to.is_some() && !matches!(args.as_kind, Some(IconKindArg::AdaptiveForeground)) {
         return Err(Error::InvalidInput(
-            "--fit-to applies to --as adaptive-foreground; a background always places its viewBox"
-                .to_owned(),
+            "--fit-to applies to --as adaptive-foreground, the layer it centres".to_owned(),
         ));
     }
     let icon = args.as_kind.map(|kind| {

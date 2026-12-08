@@ -2794,7 +2794,7 @@ fn cli_adaptive_places_a_raster_foreground_and_judges_it_as_a_foreground() {
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("--fit and --fit-to place vector artwork"),
+            .contains("--fit places vector artwork"),
     );
 
     // ...but it still applies when a vector monochrome layer is also given.
@@ -3486,6 +3486,14 @@ fn fit_to_content_changes_nothing_for_artwork_that_fills_its_viewbox() {
     };
     let viewbox = fitted(vdtoolkit::FitTo::ViewBox);
     assert_eq!(fitted(vdtoolkit::FitTo::Content).to_xml(), viewbox.to_xml());
+    // A region with no usable extent places the viewBox.
+    let broken = vdtoolkit::FitTo::Region(vdtoolkit::Bounds {
+        left: 40.0,
+        top: 40.0,
+        right: f32::NAN,
+        bottom: 60.0,
+    });
+    assert_eq!(fitted(broken).to_xml(), viewbox.to_xml());
     // Centered artwork with padding is not noted as off-center either.
     let padded = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="8"/></svg>"##;
     let mut asset = vdtoolkit::convert(padded).unwrap();
@@ -3622,6 +3630,62 @@ fn cli_inspect_fit_to_content_keeps_hidden_paint_out_of_the_placement() {
         .find(|diagnostic| diagnostic["code"] == "VDT019")
         .expect("reach is reported");
     assert_eq!(reach["severity"], "info", "{reach}");
+    // The stroke reaches past the placed viewBox, so the layer clips it there.
+    assert_eq!(entry["metrics"]["clip_paths"], 1);
+
+    // --fit-to centres a foreground only, and JSON reports it only there.
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_vdt"))
+            .args(args)
+            .arg(&logo)
+            .output()
+            .unwrap()
+    };
+    for kind in ["adaptive-background", "notification"] {
+        let output = run(&["inspect", "--as", kind, "--fit-to", "content"]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("--fit-to applies to")
+        );
+    }
+    let output = run(&["inspect", "--as", "adaptive-foreground", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report[0]["icon"]["fit_to"], "viewbox");
+    let output = run(&["inspect", "--as", "notification", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report[0]["icon"].get("fit_to").is_none());
+
+    // A raster layer is copied unchanged, so it cannot follow a content fit.
+    let image = temp.path().join("layer.webp");
+    let mut webp = Vec::new();
+    image_webp::WebPEncoder::new(std::io::Cursor::new(&mut webp))
+        .encode(&[0; 4 * 4 * 4], 4, 4, image_webp::ColorType::Rgba8)
+        .unwrap();
+    fs::write(&image, webp).unwrap();
+    for (flag, svg_flag) in [
+        ("--foreground-image", "--monochrome"),
+        ("--monochrome-image", "--foreground"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_vdt"))
+            .args(["adaptive", flag])
+            .arg(&image)
+            .arg(svg_flag)
+            .arg(&logo)
+            .args(["--background-color", "#000000", "--fit-to", "content", "-o"])
+            .arg(temp.path().join("res"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{flag}");
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("cannot move a raster layer"),
+            "{flag}"
+        );
+    }
+    assert!(!temp.path().join("res").exists());
 }
 
 #[test]

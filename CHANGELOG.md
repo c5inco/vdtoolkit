@@ -8,8 +8,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `--fit-to content` on `vdt adaptive` and on `vdt inspect --as
-  adaptive-foreground` scales and centres the painted content of a foreground
+- `--fit-to content` on `vdt adaptive` and on `vdt inspect` and `vdt check`
+  with `--as adaptive-foreground` scales and centres the painted content of a foreground
   or monochrome layer, instead of its viewBox, into the `--fit` square. Art
   drawn off-centre in its viewBox now comes out centred without editing the
   SVG. The content is what the layer paints, limited to the viewBox and

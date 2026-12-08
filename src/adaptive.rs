@@ -159,8 +159,9 @@ pub enum FitTo {
     #[default]
     #[serde(rename = "viewbox")]
     ViewBox,
-    /// The painted content of a foreground or monochrome layer; a background
-    /// is always placed by its viewBox. The bounds of what it paints, limited to the
+    /// The painted content of a foreground or monochrome layer;
+    /// [`Asset::to_icon`](crate::Asset::to_icon) places a background by its
+    /// viewBox. The bounds of what it paints, limited to the
     /// viewBox and measured by rendering so clips and masks count, are
     /// scaled into the square and centered on the canvas. Paint past the viewBox
     /// stays hidden, as it is in the SVG. Artwork with nothing painted falls

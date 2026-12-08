@@ -60,8 +60,9 @@ const OFF_CENTER_NOTE: f32 = 1.0;
 
 impl Asset {
     /// Turn this asset into an icon of `kind`, scaled uniformly and centered
-    /// so the source viewport fits inside a `fit` dp square on the kind's
-    /// canvas, and record what that found as diagnostics.
+    /// so the source viewport, or for an adaptive foreground under
+    /// [`FitTo::Content`] its painted content, fits inside a `fit` dp square
+    /// on the kind's canvas, and record what that found as diagnostics.
     ///
     /// A notification icon is flattened to white first, as
     /// [`Asset::to_notification_icon`] does, and the flattening is reported

@@ -73,7 +73,8 @@ struct ConvertArgs {
     /// and height, or 24 for an SVG with only a viewBox larger than 200.
     #[arg(long, value_name = "DP")]
     size: Option<f32>,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
@@ -107,7 +108,8 @@ struct ComposeArgs {
     /// Shorten numbers where it cannot change rendering, as `optimize` does.
     #[arg(long)]
     optimize: bool,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs Compose cannot draw exactly.
@@ -137,7 +139,8 @@ struct NotificationArgs {
     /// Shorten numbers where it cannot change rendering, as `optimize` does.
     #[arg(long)]
     optimize: bool,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
@@ -228,7 +231,8 @@ struct AdaptiveArgs {
     /// Android `res/` directory to write into.
     #[arg(short, long, value_name = "RES_DIR")]
     output: PathBuf,
-    /// Reject SVGs that require safe normalization.
+    /// Accept only SVGs that convert exactly, rejecting ones that need safe
+    /// normalization or, even with --allow-approximate, approximation.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
@@ -244,7 +248,8 @@ struct ReportArgs {
     /// SVG file or directory to inspect. With `--as adaptive-foreground` or
     /// `--as adaptive-background`, a PNG, WebP, or JPEG layer image too.
     input: PathBuf,
-    /// Report format.
+    /// Report format. `json` prints an array with one entry per file, even
+    /// for a single file: read it with `jq '.[0].diagnostics'` or `jq '.[]'`.
     #[arg(long, value_enum, default_value_t = Format::Human)]
     format: Format,
     /// Also report what making the file into this kind of icon would find,
@@ -270,7 +275,8 @@ struct ReportArgs {
     /// `adaptive` prints are the ones for the shared placement.
     #[arg(long, value_enum, value_name = "TARGET", requires = "as_kind")]
     fit_to: Option<FitToArg>,
-    /// Treat safe normalization as incompatible.
+    /// Treat safe normalization and approximation, even with
+    /// --allow-approximate, as incompatible.
     #[arg(long)]
     strict: bool,
     /// Allow lossy lowering for constructs VectorDrawable cannot draw exactly.
@@ -576,9 +582,7 @@ fn notification_one(args: &NotificationArgs, input: &Path, output: Option<Output
     )
     .map_err(hint_raster_convert)?;
     if args.strict && asset.analysis.compatibility != Compatibility::Exact {
-        return Err(Error::InvalidInput(
-            "requires normalization and was rejected by --strict".to_owned(),
-        ));
+        return Err(rejected_by_strict(&asset.analysis));
     }
     print_findings(input, &asset.analysis);
     if args.optimize {
@@ -682,9 +686,7 @@ fn compose_one(args: &ComposeArgs, input: &Path, output: Option<Output>) -> Resu
     }
     .map_err(hint_raster_convert)?;
     if args.strict && asset.analysis.compatibility != Compatibility::Exact {
-        return Err(Error::InvalidInput(
-            "requires normalization and was rejected by --strict".to_owned(),
-        ));
+        return Err(rejected_by_strict(&asset.analysis));
     }
     apply_size(args.size, &mut asset, input)?;
     // The API level the drawn Kotlin needs is a note about this file's output,
@@ -728,8 +730,41 @@ fn stem_of(output: Option<&PathBuf>, input: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The error `--strict` raises for a file that converts only after
+/// normalization, naming what `VDT011` says would be rewritten, or only
+/// approximately.
+fn rejected_by_strict(analysis: &Analysis) -> Error {
+    if analysis.compatibility == Compatibility::Approximate {
+        // The only approximation is a warning that says what this target
+        // would change, so name it rather than send the user to `inspect`,
+        // which describes the drawable target.
+        let approximated = analysis
+            .diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.code == DiagnosticCode::UnsupportedGradient
+                    && matches!(diagnostic.severity, Severity::Warning)
+            })
+            .map(|diagnostic| format!(" ({})", diagnostic.message))
+            .unwrap_or_default();
+        return Error::InvalidInput(format!(
+            "converts only approximately and was rejected by --strict{approximated}"
+        ));
+    }
+    let rewritten = analysis
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == DiagnosticCode::NormalizationRequired)
+        .map(|diagnostic| format!(" ({})", diagnostic.message))
+        .unwrap_or_default();
+    Error::InvalidInput(format!(
+        "requires normalization and was rejected by --strict{rewritten}"
+    ))
+}
+
 /// Print a converted file's warnings, and the flattening note a notification
-/// icon carries, with their codes. Normalization notes stay with `inspect`.
+/// icon carries, with their codes. Normalization notes are left to `inspect`
+/// and `check`, which print them in text only under `--strict`.
 fn print_findings(input: &Path, analysis: &Analysis) {
     print_diagnostics(input, &analysis.diagnostics, &[]);
 }
@@ -1285,9 +1320,7 @@ fn convert_layer(args: &AdaptiveArgs, input: &Path, image_flag: &str) -> Option<
             },
         )?;
         if args.strict && asset.analysis.compatibility != Compatibility::Exact {
-            return Err(Error::InvalidInput(
-                "requires normalization and was rejected by --strict".to_owned(),
-            ));
+            return Err(rejected_by_strict(&asset.analysis));
         }
         Ok(asset)
     };
@@ -1431,9 +1464,7 @@ fn convert_one(
     let mut asset = vdtoolkit::convert_file_with_options(input, args.allow_approximate)
         .map_err(hint_raster_convert)?;
     if args.strict && asset.analysis.compatibility != Compatibility::Exact {
-        return Err(Error::InvalidInput(
-            "requires normalization and was rejected by --strict".to_owned(),
-        ));
+        return Err(rejected_by_strict(&asset.analysis));
     }
     apply_size(args.size, &mut asset, input)?;
     for diagnostic in &asset.analysis.diagnostics {
@@ -1635,12 +1666,12 @@ fn report(args: ReportArgs, inspect: bool) -> Result<Outcome> {
                     println!("{}", path.display());
                 }
                 match result {
-                    Ok(analysis) => print_human(analysis, inspect, args.allow_approximate),
+                    Ok(analysis) => print_human(analysis, inspect, &args),
                     Err(error) => println!("✗ Could not analyze: {error}"),
                 }
             }
             if reports.len() > 1 {
-                print_summary(&reports);
+                print_summary(&reports, &args);
             }
         }
     }
@@ -1653,13 +1684,24 @@ fn report(args: ReportArgs, inspect: bool) -> Result<Outcome> {
     })
 }
 
-fn print_human(analysis: &AnalysisReport, inspect: bool, allow_approximate: bool) {
+fn print_human(analysis: &AnalysisReport, inspect: bool, args: &ReportArgs) {
     let raster = analysis.image.is_some();
-    let compatible = analysis.compatibility.is_convertible(allow_approximate);
+    let compatible = analysis
+        .compatibility
+        .is_convertible(args.allow_approximate);
+    let rejected_by_strict = args.strict && analysis.compatibility != Compatibility::Exact;
+    // Normalization is the reason --strict rejects a file only when nothing
+    // else stands between it and exact conversion.
+    let normalization_blocks =
+        args.strict && analysis.compatibility == Compatibility::ExactWithNormalization;
     let verdict = if raster {
         "Adaptive layer image"
     } else if !compatible {
         "Not exactly representable as VectorDrawable"
+    } else if normalization_blocks {
+        "Rejected by --strict: needs normalization"
+    } else if rejected_by_strict {
+        "Rejected by --strict: converts only approximately"
     } else if analysis.compatibility == Compatibility::Approximate {
         "VectorDrawable compatible with --allow-approximate"
     } else {
@@ -1667,14 +1709,36 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, allow_approximate: bool
     };
     println!(
         "{} {}",
-        if raster || compatible { "✓" } else { "✗" },
+        if raster || (compatible && !rejected_by_strict) {
+            "✓"
+        } else {
+            "✗"
+        },
         verdict
     );
     for diagnostic in &analysis.diagnostics {
+        // Normalization changes nothing that is drawn and blocks only
+        // --strict, and the compatibility line below already says it applies,
+        // so the list of what is rewritten is printed only when it is the
+        // reason --strict fails. JSON always carries it.
+        if diagnostic.code == DiagnosticCode::NormalizationRequired && !normalization_blocks {
+            continue;
+        }
         let location = diagnostic
             .location
             .as_ref()
-            .map(|value| format!(" ({}:{}:{})", value.element, value.line, value.column))
+            .map(|value| {
+                // VDT011 lists every construct but locates only the first.
+                let first = if diagnostic.code == DiagnosticCode::NormalizationRequired {
+                    "first at "
+                } else {
+                    ""
+                };
+                format!(
+                    " ({first}{}:{}:{})",
+                    value.element, value.line, value.column
+                )
+            })
             .unwrap_or_default();
         println!(
             "{}  {}{}",
@@ -1740,7 +1804,7 @@ fn print_human(analysis: &AnalysisReport, inspect: bool, allow_approximate: bool
     }
 }
 
-fn print_summary(reports: &[(&PathBuf, Result<AnalysisReport>)]) {
+fn print_summary(reports: &[(&PathBuf, Result<AnalysisReport>)], args: &ReportArgs) {
     let rasters = reports
         .iter()
         .filter(|(_, result)| {
@@ -1768,6 +1832,23 @@ fn print_summary(reports: &[(&PathBuf, Result<AnalysisReport>)]) {
     );
     println!("{} approximate", count(Compatibility::Approximate));
     println!("{} unsupported", count(Compatibility::Unsupported));
+    if args.strict {
+        // Files that convert but not exactly, which --strict counts as
+        // incompatible.
+        let rejected = reports
+            .iter()
+            .filter(|(_, result)| {
+                result.as_ref().is_ok_and(|analysis| {
+                    analysis.image.is_none()
+                        && analysis.compatibility != Compatibility::Exact
+                        && analysis
+                            .compatibility
+                            .is_convertible(args.allow_approximate)
+                })
+            })
+            .count();
+        println!("{rejected} rejected by --strict");
+    }
     if rasters > 0 {
         println!("{rasters} adaptive layer images");
     }
@@ -1987,7 +2068,12 @@ fn print_error(path: Option<&Path>, error: &Error) {
         None => eprintln!("error: {error}"),
     }
     if let Error::Incompatible(analysis) = error {
-        for diagnostic in &analysis.diagnostics {
+        // What normalization would rewrite is no reason the file failed.
+        for diagnostic in analysis
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code != DiagnosticCode::NormalizationRequired)
+        {
             eprintln!("{}  {}", diagnostic.code.as_str(), diagnostic.message);
         }
     }

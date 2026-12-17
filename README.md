@@ -142,6 +142,8 @@ vdt preview --foreground logo.svg --background-color '#3DDC84' --monochrome logo
 vdt preview --res app/src/main/res --name ic_launcher_round -o preview.png
 ```
 
+[Run the adaptive fit evaluation](tools/eval-fit) to compare spacing and optical centering with v0.7.0 across ten marks and three launcher masks.
+
 ### Compose Kotlin
 
 `compose` writes Kotlin that draws the SVG instead of a drawable. By default it builds a Compose `ImageVector`, in the shape the Vector Asset importer and the material-icons generator emit: `public val <Name>: ImageVector` over a private backing field.

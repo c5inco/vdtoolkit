@@ -62,6 +62,9 @@ scaled to, centered on the 108dp layer.
     10dp to the circular mask edge. It is a starting point, not an Android
     rule. Preview it before generating. If the mark looks crowded or small,
     compare a nearby size under the masks and inspect the fit you choose.
+    Thin strokes, sparse silhouettes and narrow diagonal marks can look
+    smaller than solid marks at the same reach. For those, also preview a
+    slightly larger `--fit`, staying at or below `max_fit`.
 - Shape decides the numbers. A round mark filling its box can take
   `--fit 66` (recommended about 51). A mark drawn into the corners of its box
   tops out at about 47, because the corners of a 66dp box sit 46.7dp from the

@@ -101,9 +101,15 @@ Reference the drawable with `setSmallIcon(R.drawable.ic_stat_bell)`.
 
 `adaptive` converts layer SVGs into 108dp VectorDrawables (or copies raster layers into `mipmap-nodpi/`) and writes `mipmap-anydpi-v26/<name>.xml` and `<name>_round.xml`. Reference them in `AndroidManifest.xml` with `android:icon="@mipmap/<name>"` and `android:roundIcon="@mipmap/<name>_round"`.
 
+Choose centering before size. If `inspect` reports `VDT029`, try optical centering and read the new `recommended_fit`. This example assumes 42dp. Substitute your result, check `preview.png` under each mask, then generate with the same settings.
+
 ```sh
+vdt inspect logo.svg --as adaptive-foreground --fit 66
+vdt inspect logo.svg --as adaptive-foreground --fit 66 --fit-to optical
+vdt preview --foreground logo.svg --background bg.svg --monochrome logo.svg \
+    --fit-to optical --fit 42 -o preview.png
 vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
-    --fit 66 --name ic_launcher -o app/src/main/res
+    --fit-to optical --fit 42 --name ic_launcher -o app/src/main/res
 ```
 
 | Option | Meaning |

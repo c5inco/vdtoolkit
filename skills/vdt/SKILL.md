@@ -120,9 +120,10 @@ with, because it changes both.
 - Size: `safe_zone` (text: `Safe zone:` and `Fit:`) gives `reach`, how far
   the art reaches from the centre, its `margin` to the 33dp safe radius,
   `max_fit`, the largest `--fit` without `VDT019`, and `recommended_fit`,
-  which leaves comfortable room. Preview `recommended_fit` first. `max_fit` is a
-  ceiling, and art there looks cramped against the launcher's edge. Inspect
-  again with the fit you pick, and check it against the monochrome too.
+  which leaves comfortable room. Preview `recommended_fit` first. Thin strokes,
+  sparse silhouettes and narrow diagonal marks can look small at the same reach,
+  so also preview a slightly larger fit for those, staying at or below `max_fit`.
+  Inspect again with the fit you pick, and check it against the monochrome too.
 - A PNG or WebP layer is never scaled or moved, so it gets `reach` and
   `margin` but no fits. Its artwork has to be redrawn: closer to the centre,
   smaller, or both. Then inspect again.

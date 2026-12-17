@@ -72,8 +72,10 @@ scaled to, centered on the 108dp layer.
   negative without a finding. Its suggestion names `max_fit` and
   `recommended_fit` when they exist. Inspect and preview the new fit.
 - `adaptive` applies one `--fit` to the foreground and the monochrome layer.
-  When they are different SVGs, inspect both, take the smaller recommended
-  fit, and inspect both again at it before generating.
+  When they are different SVGs, start with the smaller of their individual
+  recommendations. Preview both together before generating: `content` and
+  `optical` use a shared placement that can change both layers' reach.
+  Check the combined preview for `VDT019` and adjust the fit if needed.
 - `safe_zone` is omitted when nothing is painted. A raster foreground
   reports `reach`, `margin` and `recommended_reach` but no fits: vdt never
   rescales it. Redraw the art until there is no `VDT019` (`reach` below

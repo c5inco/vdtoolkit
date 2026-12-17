@@ -912,8 +912,14 @@ fn print_diagnostics(input: &Path, diagnostics: &[Diagnostic], notes: &[&str]) {
             Severity::Info if about_this_icon => "note",
             Severity::Info | Severity::Error => continue,
         };
+        let advice = diagnostic
+            .suggestion
+            .as_ref()
+            .filter(|_| diagnostic.code == DiagnosticCode::OffCenterContent)
+            .map(|text| format!(". {text}"))
+            .unwrap_or_default();
         eprintln!(
-            "{label}: {}: {}  {}",
+            "{label}: {}: {}  {}{advice}",
             input.display(),
             diagnostic.code.as_str(),
             diagnostic.message
@@ -1851,11 +1857,11 @@ fn place_foregrounds<'a>(
         layer.to_adaptive_foreground(fit, layers.next())?;
         if has_image {
             // A raster companion cannot move with the SVG.
-            layer.analysis.diagnostics.retain(|d| {
-                !matches!(
-                    d.code,
-                    DiagnosticCode::UnevenVisualWeight | DiagnosticCode::OffCenterContent
-                )
+            layer.analysis.diagnostics.retain_mut(|d| {
+                if d.code == DiagnosticCode::OffCenterContent {
+                    d.suggestion = Some("Check alignment in the source layers: vdt cannot move the raster layer to match.".to_owned());
+                }
+                d.code != DiagnosticCode::UnevenVisualWeight
             });
         }
     }

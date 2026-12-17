@@ -369,6 +369,16 @@ pub struct Fit {
 }
 
 impl Fit {
+    pub(crate) fn validate_adaptive(self) -> crate::Result<()> {
+        if !(self.size > 0.0 && self.size <= ADAPTIVE_ICON_SIZE) {
+            return Err(crate::Error::InvalidInput(format!(
+                "adaptive layer fit must be between 0 and {ADAPTIVE_ICON_SIZE} dp, got {}",
+                self.size
+            )));
+        }
+        Ok(())
+    }
+
     /// Scale the whole source viewBox into a centered `size` dp square.
     pub const fn contain(size: f32) -> Self {
         Self {

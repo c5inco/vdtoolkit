@@ -144,9 +144,14 @@ fn fit_to_content_previews_what_adaptive_writes_with_one_shared_placement() {
                 &[&["adaptive"], &layers(to)[..], &["-o", res.as_str()]].concat(),
                 dir,
             );
-            succeeds(
+            let notes = succeeds(
                 &[&["preview"], &layers(to)[..], &["-o", svgs.as_str()]].concat(),
                 dir,
+            );
+            assert_eq!(
+                notes.matches("VDT029").count(),
+                usize::from(to == "content"),
+                "{notes}"
             );
             succeeds(&["preview", "--res", &res, "-o", &from_res], dir);
             let from_svgs = fs::read(dir.join(&svgs)).unwrap();

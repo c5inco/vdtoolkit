@@ -235,13 +235,7 @@ impl Asset {
     /// which describe an earlier placement; call [`Asset::to_icon`] to measure
     /// the new one.
     pub fn fit_adaptive_layer(&mut self, fit: Fit) -> Result<()> {
-        if !(fit.size > 0.0 && fit.size <= adaptive::ADAPTIVE_ICON_SIZE) {
-            return Err(Error::InvalidInput(format!(
-                "adaptive layer fit must be between 0 and {} dp, got {}",
-                adaptive::ADAPTIVE_ICON_SIZE,
-                fit.size
-            )));
-        }
+        fit.validate_adaptive()?;
         self.fit_canvas(adaptive::ADAPTIVE_ICON_SIZE, fit);
         Ok(())
     }
@@ -297,7 +291,7 @@ impl Asset {
     /// to center them together, so a foreground and its monochrome version
     /// keep their alignment.
     pub fn content_region(&self, fit: Fit) -> Option<Bounds> {
-        self.content_on(adaptive::ADAPTIVE_ICON_SIZE, fit)
+        Some(self.content_on(adaptive::ADAPTIVE_ICON_SIZE, fit, self.painted_bounds()?))
     }
 
     /// Where the center of the area this unfitted asset paints lands on the
@@ -310,26 +304,26 @@ impl Asset {
     /// mean of several layers' centers with the union of their regions, to
     /// center them optically together.
     pub fn content_center(&self, fit: Fit) -> Option<(f32, f32)> {
-        self.center_on(adaptive::ADAPTIVE_ICON_SIZE, fit)
+        self.center_on(adaptive::ADAPTIVE_ICON_SIZE, fit, self.painted_bounds()?)
     }
 
     /// Content bounds mapped by a viewBox fit of `fit`'s size and mode onto a
     /// `canvas` dp square.
-    fn content_on(&self, canvas: f32, fit: Fit) -> Option<Bounds> {
+    fn content_on(&self, canvas: f32, fit: Fit, bounds: Bounds) -> Bounds {
         let (scale, dx, dy) = self.viewbox_placement(canvas, fit);
-        self.painted_bounds().map(|bounds| Bounds {
+        Bounds {
             left: bounds.left * scale + dx,
             top: bounds.top * scale + dy,
             right: bounds.right * scale + dx,
             bottom: bounds.bottom * scale + dy,
-        })
+        }
     }
 
     /// The center of the painted area mapped as [`Asset::content_on`] maps
     /// its bounds.
-    fn center_on(&self, canvas: f32, fit: Fit) -> Option<(f32, f32)> {
+    fn center_on(&self, canvas: f32, fit: Fit, bounds: Bounds) -> Option<(f32, f32)> {
         let (scale, dx, dy) = self.viewbox_placement(canvas, fit);
-        let (x, y) = adaptive::painted_center(&self.drawable, self.painted_bounds()?)?;
+        let (x, y) = adaptive::painted_center(&self.drawable, bounds)?;
         Some((x * scale + dx, y * scale + dy))
     }
 
@@ -357,20 +351,16 @@ impl Asset {
         // which a region fit then scales into the square. Artwork with
         // nothing painted has nothing to center, so its viewBox is placed.
         let fit = match fit.to {
-            FitTo::Content => Fit {
-                to: self
-                    .content_on(canvas, fit)
-                    .map_or(FitTo::ViewBox, FitTo::Region),
-                ..fit
-            },
-            FitTo::Optical => Fit {
-                // Content too thin for the probe to sample has no measured
-                // center, so it is centered on its bounds, as content is.
-                to: match (self.content_on(canvas, fit), self.center_on(canvas, fit)) {
-                    (Some(region), Some(center)) => FitTo::OpticalRegion { region, center },
-                    (Some(region), None) => FitTo::Region(region),
-                    (None, _) => FitTo::ViewBox,
-                },
+            FitTo::Content | FitTo::Optical => Fit {
+                to: self.painted_bounds().map_or(FitTo::ViewBox, |bounds| {
+                    let region = self.content_on(canvas, fit, bounds);
+                    if fit.to == FitTo::Optical {
+                        if let Some(center) = self.center_on(canvas, fit, bounds) {
+                            return FitTo::OpticalRegion { region, center };
+                        }
+                    }
+                    FitTo::Region(region)
+                }),
                 ..fit
             },
             FitTo::ViewBox | FitTo::Region(_) | FitTo::OpticalRegion { .. } => fit,

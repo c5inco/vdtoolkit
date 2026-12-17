@@ -4419,15 +4419,14 @@ fn adaptive_optical_advice_accounts_for_padding_weight_and_shared_placement() {
     };
     let viewbox = placed(66.0, FitTo::ViewBox);
     for (code, detail) in [("VDT028", "1.4dp below"), ("VDT029", "3.2dp down")] {
-        assert!(
-            viewbox
-                .analysis
-                .diagnostics
-                .iter()
-                .any(|d| d.code.as_str() == code
-                    && d.message.contains(detail)
-                    && d.message.contains("--fit-to optical"))
-        );
+        assert!(viewbox.analysis.diagnostics.iter().any(|d| {
+            d.code.as_str() == code
+                && d.message.contains(detail)
+                && d.suggestion
+                    .as_deref()
+                    .unwrap()
+                    .contains("--fit-to optical")
+        }));
     }
     let mut content = placed(40.0, FitTo::Content);
     assert_eq!(content.analysis.diagnostics.len(), 1);
@@ -4438,6 +4437,17 @@ fn adaptive_optical_advice_accounts_for_padding_weight_and_shared_placement() {
     content.fit_adaptive_layer(Fit::contain(40.0)).unwrap();
     assert!(content.analysis.diagnostics.is_empty());
     assert!(placed(20.0, FitTo::Content).analysis.diagnostics.is_empty());
+    let mut covered = vdtoolkit::convert(bars).unwrap();
+    covered
+        .to_icon(IconKind::AdaptiveForeground, Fit::cover(108.0))
+        .unwrap();
+    assert!(
+        !covered
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "VDT029")
+    );
     let optical = placed(40.0, FitTo::Optical);
     assert!(optical.analysis.diagnostics.is_empty());
     assert_eq!(
@@ -4851,6 +4861,31 @@ fn cli_inspect_fit_to_content_keeps_hidden_paint_out_of_the_placement() {
         );
     }
     assert!(!temp.path().join("res").exists());
+
+    // With a raster companion, keep the offset but never suggest an option
+    // the two layers cannot use together.
+    fs::write(&logo, r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M2 2H20L11 15Z"/></svg>"#).unwrap();
+    for (command, output) in [("adaptive", "res"), ("preview", "preview.png")] {
+        let result = Command::new(env!("CARGO_BIN_EXE_vdt"))
+            .args([command, "--foreground"])
+            .arg(&logo)
+            .arg("--monochrome-image")
+            .arg(&image)
+            .args(["--background-color", "#000000", "--fit", "40", "-o"])
+            .arg(temp.path().join(output))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            stderr.contains("VDT028") && stderr.contains("raster layer"),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains("VDT029") && !stderr.contains("--fit-to"),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

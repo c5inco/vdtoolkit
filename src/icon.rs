@@ -213,29 +213,42 @@ impl Asset {
 
     /// Place a foreground and optional monochrome SVG together. Content fits
     /// use the union of their bounds, optical fits the mean of their painted
-    /// centers. The foreground carries any shared optical advice.
+    /// centers. The foreground carries any shared optical advice. This note
+    /// applies only to contain fits: cover can crop the measured bounds.
     pub fn to_adaptive_foreground(
         &mut self,
         mut fit: Fit,
         monochrome: Option<&mut Asset>,
     ) -> Result<()> {
+        fit.validate_adaptive()?;
         let mut note = None;
+        let mut regions = [None, None];
         if matches!(fit.to, FitTo::ViewBox | FitTo::Content | FitTo::Optical) {
-            let layers = std::iter::once(&*self).chain(monochrome.as_deref());
-            let region = layers
-                .clone()
-                .filter_map(|layer| layer.content_region(fit))
-                .reduce(|a, b| Bounds {
-                    left: a.left.min(b.left),
-                    top: a.top.min(b.top),
-                    right: a.right.max(b.right),
-                    bottom: a.bottom.max(b.bottom),
-                });
+            let canvas = adaptive::ADAPTIVE_ICON_SIZE;
+            let mut centers = [None, None];
+            for (i, asset) in std::iter::once(&*self)
+                .chain(monochrome.as_deref())
+                .enumerate()
+            {
+                if let Some(bounds) = asset.painted_bounds() {
+                    regions[i] = Some(asset.content_on(canvas, fit, bounds));
+                    if fit.to == FitTo::Optical || fit.mode == FitMode::Contain {
+                        centers[i] = asset.center_on(canvas, fit, bounds);
+                    }
+                }
+            }
+            let region = regions.into_iter().flatten().reduce(|a, b| Bounds {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            });
             if let Some(region) = region {
-                let center = layers
-                    .filter_map(|layer| layer.content_center(fit))
+                let center = centers
+                    .into_iter()
+                    .flatten()
                     .reduce(|a, b| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0));
-                if fit.to != FitTo::Optical {
+                if fit.to != FitTo::Optical && fit.mode == FitMode::Contain {
                     note = center.and_then(|center| optical_finding(fit, region, center));
                 }
                 fit.to = match (fit.to, center) {
@@ -245,20 +258,25 @@ impl Asset {
                 };
             }
         }
-        self.place_foreground(fit, note.is_some())?;
+        self.place_foreground(fit, regions[0], note.is_some());
         if let Some(layer) = monochrome {
-            layer.place_foreground(fit, note.is_some())?;
+            layer.place_foreground(fit, regions[1], note.is_some());
         }
         self.analysis.diagnostics.extend(note);
         Ok(())
     }
 
-    fn place_foreground(&mut self, fit: Fit, suggest_optical: bool) -> Result<()> {
-        self.fit_adaptive_layer(fit)?;
+    fn place_foreground(&mut self, fit: Fit, region: Option<Bounds>, suggest_optical: bool) {
+        self.fit_canvas(adaptive::ADAPTIVE_ICON_SIZE, fit);
         if fit.to == FitTo::ViewBox {
-            self.analysis
-                .diagnostics
-                .extend(self.off_center_finding(suggest_optical));
+            // Cover can crop the source bounds, so measure the visible part.
+            let visible = match fit.mode {
+                FitMode::Contain => region,
+                FitMode::Cover => self.painted_bounds(),
+            };
+            self.analysis.diagnostics.extend(
+                visible.and_then(|bounds| Self::off_center_finding(bounds, suggest_optical)),
+            );
         }
         if let Some(reach) = self.painted_reach() {
             let zone = adaptive::SafeZone::of_fitted(&self.drawable, fit.size, reach);
@@ -284,15 +302,12 @@ impl Asset {
                 .extend(adaptive::safe_zone_finding(reach, "content", remedy));
             self.analysis.safe_zone = Some(zone);
         }
-        Ok(())
     }
 
     /// A note when a fitted foreground's content is centered noticeably away
     /// from the layer's center, which `--fit-to content` and
     /// `--fit-to optical` correct.
-    fn off_center_finding(&self, suggest_optical: bool) -> Option<Diagnostic> {
-        let bounds =
-            adaptive::painted_bounds(&self.drawable, self.analysis.metrics.content_bounds?)?;
+    fn off_center_finding(bounds: Bounds, suggest_optical: bool) -> Option<Diagnostic> {
         let center = adaptive::ADAPTIVE_ICON_SIZE / 2.0;
         let dx = (bounds.left + bounds.right) / 2.0 - center;
         let dy = (bounds.top + bounds.bottom) / 2.0 - center;
@@ -300,22 +315,17 @@ impl Asset {
             return None;
         }
         let offset = displacement(dx, dy, ["left of", "right of", "above", "below"]);
-        let advice = if suggest_optical {
-            "try --fit-to optical to account for its uneven weight"
-        } else {
-            "--fit-to content centers the bounds; keep the viewBox if the offset is deliberate"
-        };
         Some(Diagnostic {
             code: DiagnosticCode::OffCenterContent,
             severity: Severity::Info,
             message: format!(
-                "the content's center is {offset} the layer's center because --fit centers the viewBox; {advice}"
+                "the content's center is {offset} the layer's center because --fit centers the viewBox"
             ),
             location: None,
             suggestion: Some(if suggest_optical {
-                "Inspect again with --fit-to optical before choosing --fit: it sizes the painted content instead of the viewBox."
+                "Try --fit-to optical to account for uneven weight, then inspect again before choosing --fit."
             } else {
-                "For unintended padding, inspect again with --fit-to content before choosing --fit."
+                "Keep intentional padding or inspect again with --fit-to content to center the bounds."
             }.to_owned()),
         })
     }
@@ -357,11 +367,11 @@ fn optical_finding(fit: Fit, region: Bounds, center: (f32, f32)) -> Option<Diagn
              {shift} compared with --fit-to content"
         ),
         location: None,
-        suggestion: Some(
-            "Preview with --fit-to optical, then inspect again before choosing --fit. \
-             Optical centering can also shrink the artwork to keep it inside the fit square."
-                .to_owned(),
-        ),
+        suggestion: Some(if fit.to == FitTo::ViewBox {
+            "Inspect again with --fit-to optical: it sizes the paint without viewBox padding, so the same --fit can enlarge the mark. Preview before generating."
+        } else {
+            "Preview with --fit-to optical, then inspect again before choosing --fit. Optical centering can shrink the artwork to keep it inside the fit square."
+        }.to_owned()),
     })
 }
 

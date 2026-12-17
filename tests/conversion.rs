@@ -4479,6 +4479,35 @@ fn adaptive_optical_advice_accounts_for_padding_weight_and_shared_placement() {
         )
         .unwrap();
     assert!(foreground.analysis.diagnostics.is_empty() && mono.analysis.diagnostics.is_empty());
+
+    let mut foreground = vdtoolkit::convert(play).unwrap();
+    let mut mono = vdtoolkit::convert(back).unwrap();
+    foreground
+        .to_adaptive_foreground(Fit::contain(40.0), Some(&mut mono))
+        .unwrap();
+    for layer in [foreground, mono] {
+        assert!(
+            layer.analysis.diagnostics[0]
+                .suggestion
+                .as_deref()
+                .unwrap()
+                .contains("already centered")
+        );
+    }
+
+    let mut empty = vdtoolkit::convert(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0H24V24Z" opacity="0"/></svg>"#).unwrap();
+    let mut mono = vdtoolkit::convert(bars).unwrap();
+    empty
+        .to_adaptive_foreground(Fit::contain(66.0), Some(&mut mono))
+        .unwrap();
+    let has_note = |layer: &vdtoolkit::Asset| {
+        layer
+            .analysis
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "VDT029")
+    };
+    assert!(!has_note(&empty) && has_note(&mono));
 }
 
 #[test]
@@ -4865,11 +4894,19 @@ fn cli_inspect_fit_to_content_keeps_hidden_paint_out_of_the_placement() {
     // With a raster companion, keep the offset but never suggest an option
     // the two layers cannot use together.
     fs::write(&logo, r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M2 2H20L11 15Z"/></svg>"#).unwrap();
-    for (command, output) in [("adaptive", "res"), ("preview", "preview.png")] {
+    for (command, output, svg_flag, image_flag) in [
+        ("adaptive", "res", "--foreground", "--monochrome-image"),
+        (
+            "preview",
+            "preview.png",
+            "--monochrome",
+            "--foreground-image",
+        ),
+    ] {
         let result = Command::new(env!("CARGO_BIN_EXE_vdt"))
-            .args([command, "--foreground"])
+            .args([command, svg_flag])
             .arg(&logo)
-            .arg("--monochrome-image")
+            .arg(image_flag)
             .arg(&image)
             .args(["--background-color", "#000000", "--fit", "40", "-o"])
             .arg(temp.path().join(output))
@@ -5677,7 +5714,9 @@ fn cli_adaptive_writes_layers_icon_and_color_resource() {
     // One shared optical note for the pair, and no safe-zone finding.
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(
-        stderr.contains("VDT029") && stderr.contains("4.7dp up"),
+        stderr.contains("VDT029")
+            && stderr.contains("4.7dp up")
+            && stderr.contains("viewBox padding"),
         "{stderr}"
     );
 
@@ -7045,6 +7084,19 @@ fn cli_inspect_as_reports_icon_findings_without_writing() {
     assert_eq!(zone["max_fit"], 57.0);
     assert_eq!(zone["recommended_fit"], 44.0);
     assert_eq!(zone["recommended_reach"], 26.0);
+    let weight = report[0]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "VDT029")
+        .unwrap();
+    assert_eq!(weight["severity"], "info");
+    assert!(
+        weight["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("viewBox padding")
+    );
     let (_, stdout, _) = run(&["inspect", "--format", "json"]);
     assert!(!stdout.contains("\"icon\""), "{stdout}");
     assert!(!stdout.contains("VDT02"), "{stdout}");

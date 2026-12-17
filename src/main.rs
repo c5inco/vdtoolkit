@@ -915,7 +915,14 @@ fn print_diagnostics(input: &Path, diagnostics: &[Diagnostic], notes: &[&str]) {
         let advice = diagnostic
             .suggestion
             .as_ref()
-            .filter(|_| diagnostic.code == DiagnosticCode::OffCenterContent)
+            .filter(|_| {
+                matches!(
+                    diagnostic.code,
+                    DiagnosticCode::OffCenterContent
+                        | DiagnosticCode::UnevenVisualWeight
+                        | DiagnosticCode::OutsideSafeZone
+                )
+            })
             .map(|text| format!(". {text}"))
             .unwrap_or_default();
         eprintln!(

@@ -153,6 +153,12 @@ fn fit_to_content_previews_what_adaptive_writes_with_one_shared_placement() {
                 usize::from(to == "content"),
                 "{notes}"
             );
+            if to == "content" {
+                assert!(
+                    notes.contains("bottom-right-heavy") && notes.contains("--fit "),
+                    "{notes}"
+                );
+            }
             succeeds(&["preview", "--res", &res, "-o", &from_res], dir);
             let from_svgs = fs::read(dir.join(&svgs)).unwrap();
             assert_eq!(from_svgs, fs::read(dir.join(&from_res)).unwrap(), "{to}");

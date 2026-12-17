@@ -213,7 +213,7 @@ impl Asset {
 
     /// Place a foreground and optional monochrome SVG together. Content fits
     /// use the union of their bounds, optical fits the mean of their painted
-    /// centers. The foreground carries any shared optical advice. This note
+    /// centers. The first painted layer carries any shared optical advice. This note
     /// applies only to contain fits: cover can crop the measured bounds.
     pub fn to_adaptive_foreground(
         &mut self,
@@ -222,6 +222,8 @@ impl Asset {
     ) -> Result<()> {
         fit.validate_adaptive()?;
         let mut note = None;
+        let mut advice =
+            "Keep intentional padding or inspect again with --fit-to content to center the bounds.";
         let mut regions = [None, None];
         if matches!(fit.to, FitTo::ViewBox | FitTo::Content | FitTo::Optical) {
             let canvas = adaptive::ADAPTIVE_ICON_SIZE;
@@ -250,6 +252,11 @@ impl Asset {
                     .reduce(|a, b| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0));
                 if fit.to != FitTo::Optical && fit.mode == FitMode::Contain {
                     note = center.and_then(|center| optical_finding(fit, region, center));
+                    if note.is_some() {
+                        advice = "Try --fit-to optical to account for uneven weight, then inspect again before choosing --fit.";
+                    } else if monochrome.is_some() && offset_from_center(region).is_none() {
+                        advice = "The combined bounds are already centered. Check the two layers together in preview.";
+                    }
                 }
                 fit.to = match (fit.to, center) {
                     (FitTo::ViewBox, _) => FitTo::ViewBox,
@@ -258,15 +265,18 @@ impl Asset {
                 };
             }
         }
-        self.place_foreground(fit, regions[0], note.is_some());
+        self.place_foreground(fit, regions[0], advice);
         if let Some(layer) = monochrome {
-            layer.place_foreground(fit, regions[1], note.is_some());
+            layer.place_foreground(fit, regions[1], advice);
+            if regions[0].is_none() {
+                layer.analysis.diagnostics.extend(note.take());
+            }
         }
         self.analysis.diagnostics.extend(note);
         Ok(())
     }
 
-    fn place_foreground(&mut self, fit: Fit, region: Option<Bounds>, suggest_optical: bool) {
+    fn place_foreground(&mut self, fit: Fit, region: Option<Bounds>, advice: &str) {
         self.fit_canvas(adaptive::ADAPTIVE_ICON_SIZE, fit);
         if fit.to == FitTo::ViewBox {
             // Cover can crop the source bounds, so measure the visible part.
@@ -274,9 +284,18 @@ impl Asset {
                 FitMode::Contain => region,
                 FitMode::Cover => self.painted_bounds(),
             };
-            self.analysis.diagnostics.extend(
-                visible.and_then(|bounds| Self::off_center_finding(bounds, suggest_optical)),
-            );
+            if let Some((dx, dy)) = visible.and_then(offset_from_center) {
+                let offset = displacement(dx, dy, ["left of", "right of", "above", "below"]);
+                self.analysis.diagnostics.push(Diagnostic {
+                    code: DiagnosticCode::OffCenterContent,
+                    severity: Severity::Info,
+                    message: format!(
+                        "the content's center is {offset} the layer's center because --fit centers the viewBox"
+                    ),
+                    location: None,
+                    suggestion: Some(advice.to_owned()),
+                });
+            }
         }
         if let Some(reach) = self.painted_reach() {
             let zone = adaptive::SafeZone::of_fitted(&self.drawable, fit.size, reach);
@@ -304,32 +323,6 @@ impl Asset {
         }
     }
 
-    /// A note when a fitted foreground's content is centered noticeably away
-    /// from the layer's center, which `--fit-to content` and
-    /// `--fit-to optical` correct.
-    fn off_center_finding(bounds: Bounds, suggest_optical: bool) -> Option<Diagnostic> {
-        let center = adaptive::ADAPTIVE_ICON_SIZE / 2.0;
-        let dx = (bounds.left + bounds.right) / 2.0 - center;
-        let dy = (bounds.top + bounds.bottom) / 2.0 - center;
-        if dx.hypot(dy) <= OFF_CENTER_NOTE {
-            return None;
-        }
-        let offset = displacement(dx, dy, ["left of", "right of", "above", "below"]);
-        Some(Diagnostic {
-            code: DiagnosticCode::OffCenterContent,
-            severity: Severity::Info,
-            message: format!(
-                "the content's center is {offset} the layer's center because --fit centers the viewBox"
-            ),
-            location: None,
-            suggestion: Some(if suggest_optical {
-                "Try --fit-to optical to account for uneven weight, then inspect again before choosing --fit."
-            } else {
-                "Keep intentional padding or inspect again with --fit-to content to center the bounds."
-            }.to_owned()),
-        })
-    }
-
     /// Content bounds when they stop short of some edge of the 108dp layer.
     fn short_of_layer(&self) -> Option<Bounds> {
         let far = adaptive::ADAPTIVE_ICON_SIZE - 1e-3;
@@ -337,6 +330,13 @@ impl Asset {
             bounds.left > 1e-3 || bounds.top > 1e-3 || bounds.right < far || bounds.bottom < far
         })
     }
+}
+
+fn offset_from_center(bounds: Bounds) -> Option<(f32, f32)> {
+    let center = adaptive::ADAPTIVE_ICON_SIZE / 2.0;
+    let dx = (bounds.left + bounds.right) / 2.0 - center;
+    let dy = (bounds.top + bounds.bottom) / 2.0 - center;
+    (dx.hypot(dy) > OFF_CENTER_NOTE).then_some((dx, dy))
 }
 
 fn optical_finding(fit: Fit, region: Bounds, center: (f32, f32)) -> Option<Diagnostic> {
@@ -351,12 +351,14 @@ fn optical_finding(fit: Fit, region: Bounds, center: (f32, f32)) -> Option<Diagn
     if dx.hypot(dy) <= OFF_CENTER_NOTE {
         return None;
     }
-    let weight = if dy.abs() > dx.abs() {
-        if dy > 0.0 { "top" } else { "bottom" }
-    } else if dx > 0.0 {
-        "left"
+    let horizontal = if dx > 0.0 { "left" } else { "right" };
+    let vertical = if dy > 0.0 { "top" } else { "bottom" };
+    let weight = if dx.abs() >= 0.5 && dy.abs() >= 0.5 {
+        format!("{vertical}-{horizontal}")
+    } else if dy.abs() > dx.abs() {
+        vertical.to_owned()
     } else {
-        "right"
+        horizontal.to_owned()
     };
     let shift = displacement(dx, dy, ["left", "right", "up", "down"]);
     Some(Diagnostic {

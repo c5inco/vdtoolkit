@@ -128,6 +128,7 @@ vdt adaptive --foreground logo.svg --background bg.svg --monochrome logo.svg \
 | `VDT025` | Raster layer image differs from the 432px xxxhdpi target (warning when smaller, note when larger). |
 | `VDT026` | Warning: `--foreground-image` has no transparent pixels and hides the background layer. |
 | `VDT028` | Note: foreground/monochrome content is more than 1dp off the layer's center because the art is off-center in its viewBox; suggests `--fit-to content`, or `--fit-to optical` for art whose weight sits to one side. |
+| `VDT029` | Note: uneven visual weight. Reports how far `--fit-to optical` shifts the bounds compared with `content` when the shift exceeds 1dp. Preview the centering before choosing a size. |
 
 Every layer is validated before any file is written, leaving the output directory untouched on error.
 

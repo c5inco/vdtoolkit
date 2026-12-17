@@ -2837,7 +2837,7 @@ fn measures_how_far_a_foreground_reaches_from_the_centre() {
     assert!(
         square_finding[0]
             .1
-            .contains("--fit 57 or smaller; --fit 51 leaves"),
+            .contains("--fit 57 or smaller; --fit 44 leaves"),
         "{}",
         square_finding[0].1
     );
@@ -2868,12 +2868,12 @@ fn measures_how_far_a_foreground_reaches_from_the_centre() {
         "{small:?}"
     );
     assert_eq!(small.max_fit, Some(57.0));
-    assert_eq!(small.recommended_fit, Some(51.0));
-    assert_eq!(small.recommended_reach, 30.0);
-    // The recommendation is measured too: its reach is within 30dp, one more
+    assert_eq!(small.recommended_fit, Some(44.0));
+    assert_eq!(small.recommended_reach, 26.0);
+    // The recommendation is measured too: its reach is within 26dp, one more
     // dp is not.
-    assert!(reach(square, 51.0) <= 30.0);
-    assert!(reach(square, 52.0) > 30.0);
+    assert!(reach(square, 44.0) <= 26.0);
+    assert!(reach(square, 45.0) > 26.0);
     // The advice does not depend on the fit it was measured at.
     assert_eq!(zone(square, 66.0).max_fit, Some(57.0));
     // The fit clips paint past the viewBox, so through the CLI the content
@@ -2918,7 +2918,7 @@ fn measures_how_far_a_foreground_reaches_from_the_centre() {
         "{finding:?}"
     );
     // A slightly larger region puts the content about 31.6dp out at --fit 1:
-    // inside VDT019's limit, past the recommendation's 30dp, and past both
+    // inside VDT019's limit, past the recommendation's 26dp, and past both
     // at --fit 2, so the ceiling stands alone.
     let lone = corner(1.05).analysis.safe_zone.unwrap();
     assert!((30.5..32.5).contains(&lone.reach), "{lone:?}");
@@ -4240,7 +4240,7 @@ fn assert_all_close(actual: &[f32], expected: &[f32]) {
 fn safe_zone_fits_are_content_fits_under_fit_to_content() {
     // The same off-centre bar as below. Under a content fit it is centred,
     // `fit` wide and half as tall, so its corners reach about 0.559 × fit:
-    // VDT019's 33.5dp allows about 59, the 30dp recommendation about 53. A
+    // VDT019's 33.5dp allows about 59, the 26dp recommendation about 46. A
     // viewBox fit leaves it off-centre, which gives different fits.
     let source = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="50" width="20" height="10"/></svg>"##;
     let content = |size: f32| vdtoolkit::Fit {
@@ -4257,7 +4257,7 @@ fn safe_zone_fits_are_content_fits_under_fit_to_content() {
     let zone = placed(content(40.0)).analysis.safe_zone.unwrap();
     let (max, recommended) = (zone.max_fit.unwrap(), zone.recommended_fit.unwrap());
     assert!((58.0..=60.0).contains(&max), "{zone:?}");
-    assert!((52.0..=54.0).contains(&recommended), "{zone:?}");
+    assert!((45.0..=47.0).contains(&recommended), "{zone:?}");
     // Checked against content fits made directly at those sizes.
     let flagged = |size: f32| {
         placed(content(size))
@@ -4268,7 +4268,7 @@ fn safe_zone_fits_are_content_fits_under_fit_to_content() {
     };
     assert!(!flagged(max) && flagged(max + 1.0), "{zone:?}");
     let reach = |size: f32| placed(content(size)).painted_reach().unwrap();
-    assert!(reach(recommended) <= 30.0 && reach(recommended + 1.0) > 30.0);
+    assert!(reach(recommended) <= 26.0 && reach(recommended + 1.0) > 26.0);
     // The advice is the content's, not the viewBox's.
     let viewbox = placed(vdtoolkit::Fit::contain(40.0))
         .analysis
@@ -4393,6 +4393,82 @@ fn fit_to_content_centers_off_center_artwork_on_the_layer() {
             .unwrap()
             .contains("--fit-to content")
     );
+}
+
+#[test]
+fn adaptive_optical_advice_accounts_for_padding_weight_and_shared_placement() {
+    use vdtoolkit::{Fit, FitTo, IconKind};
+    let bars =
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+      <g fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round">
+        <path d="M2 4h20M2 8h20M8 8v13M12 8v13M16 8v13"/>
+      </g>
+    </svg>"##;
+    let placed = |size, to| {
+        let mut asset = vdtoolkit::convert(bars).unwrap();
+        asset
+            .to_icon(
+                IconKind::AdaptiveForeground,
+                Fit {
+                    to,
+                    ..Fit::contain(size)
+                },
+            )
+            .unwrap();
+        asset
+    };
+    let viewbox = placed(66.0, FitTo::ViewBox);
+    for (code, detail) in [("VDT028", "1.4dp below"), ("VDT029", "3.2dp down")] {
+        assert!(
+            viewbox
+                .analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_str() == code
+                    && d.message.contains(detail)
+                    && d.message.contains("--fit-to optical"))
+        );
+    }
+    let mut content = placed(40.0, FitTo::Content);
+    assert_eq!(content.analysis.diagnostics.len(), 1);
+    let note = &content.analysis.diagnostics[0];
+    assert_eq!(note.code.as_str(), "VDT029");
+    assert!(matches!(note.severity, Severity::Info));
+    assert!(note.message.contains("top-heavy") && note.message.contains("1.9dp down"));
+    content.fit_adaptive_layer(Fit::contain(40.0)).unwrap();
+    assert!(content.analysis.diagnostics.is_empty());
+    assert!(placed(20.0, FitTo::Content).analysis.diagnostics.is_empty());
+    let optical = placed(40.0, FitTo::Optical);
+    assert!(optical.analysis.diagnostics.is_empty());
+    assert_eq!(
+        optical.analysis.safe_zone.unwrap().recommended_fit,
+        Some(42.0)
+    );
+
+    // A right-pointing triangle's optical anchor is 5/12 of its width
+    // from the left. Here the SVG already places that point at x=12.
+    let play = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M7 4L19 12L7 20Z"/></svg>"#;
+    let mut asset = vdtoolkit::convert(play).unwrap();
+    asset
+        .to_icon(IconKind::AdaptiveForeground, Fit::contain(40.0))
+        .unwrap();
+    assert_eq!(asset.analysis.diagnostics.len(), 1);
+    assert_eq!(asset.analysis.diagnostics[0].code.as_str(), "VDT028");
+
+    // Mirrored layers cancel each other's weight; neither needs a nudge.
+    let back = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M17 4L5 12L17 20Z"/></svg>"#;
+    let mut foreground = vdtoolkit::convert(play).unwrap();
+    let mut mono = vdtoolkit::convert(back).unwrap();
+    foreground
+        .to_adaptive_foreground(
+            Fit {
+                to: FitTo::Content,
+                ..Fit::contain(40.0)
+            },
+            Some(&mut mono),
+        )
+        .unwrap();
+    assert!(foreground.analysis.diagnostics.is_empty() && mono.analysis.diagnostics.is_empty());
 }
 
 #[test]
@@ -4855,7 +4931,7 @@ fn cli_adaptive_places_a_bitmap_background_without_resampling_it() {
     let foreground = temp.path().join("fg.svg");
     fs::write(
         &foreground,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 7L7 17h10z"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="5"/></svg>"##,
     )
     .unwrap();
 
@@ -5054,7 +5130,7 @@ fn cli_adaptive_covers_the_layer_with_a_non_square_background() {
     let background = temp.path().join("wide.svg");
     fs::write(
         &foreground,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 7L7 17h10z"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="5"/></svg>"##,
     )
     .unwrap();
     fs::write(
@@ -5126,7 +5202,7 @@ fn cli_adaptive_warns_when_background_does_not_fill_the_layer() {
     let background = temp.path().join("wide.svg");
     fs::write(
         &foreground,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 7L7 17h10z"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="5"/></svg>"##,
     )
     .unwrap();
     fs::write(
@@ -5563,9 +5639,11 @@ fn cli_adaptive_writes_layers_icon_and_color_resource() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout.lines().count(), 5);
     let stderr = String::from_utf8(output.stderr).unwrap();
+    // One shared optical note for the pair, and no safe-zone finding.
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(
-        stderr.is_empty(),
-        "fit 66 keeps the logo in the safe zone: {stderr}"
+        stderr.contains("VDT029") && stderr.contains("4.7dp up"),
+        "{stderr}"
     );
 
     let foreground_xml =
@@ -6442,8 +6520,8 @@ fn icon_kinds_add_coded_findings_without_changing_compatibility() {
     assert_eq!(
         outside.suggestion.as_deref(),
         Some(
-            "Scale the artwork into the circle with --fit 57 or smaller; --fit 51 leaves it \
-             comfortable room (a heuristic: content within 30dp of the centre)."
+            "Scale the artwork into the circle with --fit 57 or smaller; --fit 44 leaves it \
+             comfortable room (a heuristic: content within 26dp of the centre)."
         )
     );
     let mut asset = vdtoolkit::convert(logo).unwrap();
@@ -6453,11 +6531,8 @@ fn icon_kinds_add_coded_findings_without_changing_compatibility() {
             vdtoolkit::Fit::contain(57.0),
         )
         .unwrap();
-    assert!(
-        asset.analysis.diagnostics.is_empty(),
-        "{:?}",
-        asset.analysis.diagnostics
-    );
+    assert_eq!(asset.analysis.diagnostics.len(), 1);
+    assert_eq!(asset.analysis.diagnostics[0].code.as_str(), "VDT029");
 
     // A non-square background leaves bands; a full square background is fine.
     let wide = br##"<svg xmlns="http://www.w3.org/2000/svg" width="108" height="54"><path d="M0 0H108V54H0Z" fill="#FFFFFF"/></svg>"##;
@@ -6910,8 +6985,8 @@ fn cli_inspect_as_reports_icon_findings_without_writing() {
     );
     assert!(
         stdout.contains(
-            "Fit: --fit 57 is the largest without VDT019; --fit 51 is recommended (a heuristic: \
-             content within 30dp of the centre)"
+            "Fit: --fit 57 is the largest without VDT019; --fit 44 is recommended (a heuristic: \
+             content within 26dp of the centre)"
         ),
         "{stdout}"
     );
@@ -6933,8 +7008,8 @@ fn cli_inspect_as_reports_icon_findings_without_writing() {
         "{zone}"
     );
     assert_eq!(zone["max_fit"], 57.0);
-    assert_eq!(zone["recommended_fit"], 51.0);
-    assert_eq!(zone["recommended_reach"], 30.0);
+    assert_eq!(zone["recommended_fit"], 44.0);
+    assert_eq!(zone["recommended_reach"], 26.0);
     let (_, stdout, _) = run(&["inspect", "--format", "json"]);
     assert!(!stdout.contains("\"icon\""), "{stdout}");
     assert!(!stdout.contains("VDT02"), "{stdout}");

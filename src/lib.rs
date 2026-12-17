@@ -231,7 +231,7 @@ impl Asset {
     /// layer shows what the SVG shows. This applies to whatever layer it is
     /// given; [`Asset::to_icon`] is what keeps a background on its viewBox.
     ///
-    /// Fitting clears [`Analysis::safe_zone`], any `VDT019`, and any `VDT028`,
+    /// Fitting clears [`Analysis::safe_zone`], `VDT019`, `VDT028` and `VDT029`,
     /// which describe an earlier placement; call [`Asset::to_icon`] to measure
     /// the new one.
     pub fn fit_adaptive_layer(&mut self, fit: Fit) -> Result<()> {
@@ -388,6 +388,7 @@ impl Asset {
                 DiagnosticCode::LargeDimensions.as_str(),
                 DiagnosticCode::OutsideSafeZone.as_str(),
                 DiagnosticCode::OffCenterContent.as_str(),
+                DiagnosticCode::UnevenVisualWeight.as_str(),
             ]
             .contains(&diagnostic.code.as_str())
         });

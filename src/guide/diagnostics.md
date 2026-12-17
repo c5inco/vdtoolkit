@@ -61,8 +61,9 @@ Each entry looks like this one, abridged, from
   as `--fit` or `--size`.
 - `info` needs no action, except `VDT004` when `minimum_api` is above the
   module's `minSdk`, `VDT023`, which says part of the background artwork
-  was cropped and is worth repeating to the user, and `VDT028`, which says the
-  logo sits off the layer's centre.
+  was cropped and is worth repeating to the user, `VDT028` for off-centre
+  bounds, and `VDT029` for uneven visual weight. Preview `--fit-to optical`
+  for `VDT029`, even when the bounds are centred.
   `VDT011` lists what vdt normalizes; it matters only under `--strict`, so
   text output shows it only when it is why `--strict` rejects a file, while
   JSON always includes it.

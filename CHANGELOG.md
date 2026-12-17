@@ -6,6 +6,18 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `VDT029` suggests `--fit-to optical` for unevenly weighted adaptive icons
+  and reports the shift from `--fit-to content`. Foreground and monochrome
+  SVGs get one shared assessment through `Asset::to_adaptive_foreground`.
+
+### Changed
+
+- Adaptive `recommended_fit` now targets 26dp reach instead of 30dp, leaving
+  10dp to the circular mask edge. Callers following the recommendation may
+  get smaller icons. Default placement, explicit fits and `max_fit` are unchanged.
+
 ## [0.7.0] - 2026-12-08
 
 ### Added

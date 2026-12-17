@@ -202,11 +202,11 @@ Both limits allow half a dp for antialiased edges.
 For SVG art, the suggestion names up to two fits, measured by rendering the
 layer: the largest whole-dp `--fit` with no `VDT019` (it passes and one dp
 more does not, or it is 108), and a smaller recommended fit that keeps the
-content within 30dp of the centre. The recommendation is a heuristic for
+content within 26dp of the centre. The recommendation is a heuristic for
 comfortable room, not an Android rule. It is left out when even `--fit 1`
-reaches past 30dp, and the suggestion says so when no fit of 1dp or more
+reaches past 26dp, and the suggestion says so when no fit of 1dp or more
 passes; neither happens with the command-line fits. Pass a
-named fit, inspect again, and generate with it. Art drawn into the corners of
+named fit, inspect again, and preview it. Art drawn into the corners of
 its box needs a much smaller fit than 66 (at most about 47), round art less
 so. `vdt inspect --as adaptive-foreground` reports the same numbers as
 `safe_zone` (in text and JSON; `check` in JSON) even when there is no
@@ -291,3 +291,15 @@ combined content, so a pair whose combined content is already centred gains
 nothing. When the offset is deliberate optical centring, keep the default or
 use `--fit-to optical`, which centres optically by itself. Do not shift the
 viewBox by hand.
+
+## VDT029: uneven visual weight
+
+Info. At this `--fit`, `--fit-to optical` would move the centre of the
+painted bounds more than 1dp compared with `--fit-to content`. The note
+names the heavier side and the shift, including any scaling needed to keep
+the artwork inside the fit square. It skips a viewBox that already centres
+the optical anchor within 1dp. With two SVG layers, `adaptive` and `preview`
+report one shift for their shared placement.
+
+Preview `--fit-to optical` before deciding. If you keep it, inspect again
+with that option before choosing a size: the recommended fit can change.

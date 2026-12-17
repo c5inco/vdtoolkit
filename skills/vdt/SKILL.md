@@ -112,14 +112,15 @@ For a launcher foreground, `vdt inspect --as adaptive-foreground` reports
 placement and size itself. Inspect with the `--fit-to` you will generate
 with, because it changes both.
 
-- Centring: `VDT028` says when the content sits more than 1dp off the
-  layer's centre and which `--fit-to` fixes it. To check a notification icon,
+- Centring: `VDT028` reports off-centre bounds. For `VDT029` (uneven visual
+  weight), preview `--fit-to optical` even if the bounds are centred. Inspect
+  again with your chosen centring before picking a size. To check a notification icon,
   or to measure by hand, compare `metrics.content_bounds` margins: `left`
   with `viewport_width - right`, `top` with `viewport_height - bottom`.
 - Size: `safe_zone` (text: `Safe zone:` and `Fit:`) gives `reach`, how far
   the art reaches from the centre, its `margin` to the 33dp safe radius,
   `max_fit`, the largest `--fit` without `VDT019`, and `recommended_fit`,
-  which leaves comfortable room. Use `recommended_fit`. `max_fit` is a
+  which leaves comfortable room. Preview `recommended_fit` first. `max_fit` is a
   ceiling, and art there looks cramped against the launcher's edge. Inspect
   again with the fit you pick, and check it against the monochrome too.
 - A PNG or WebP layer is never scaled or moved, so it gets `reach` and

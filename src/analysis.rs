@@ -347,6 +347,10 @@ pub enum DiagnosticCode {
     /// layer's center, because the artwork is off-center in its viewBox.
     #[serde(rename = "VDT028")]
     OffCenterContent,
+    /// The painted weight of an adaptive foreground pulls its optical
+    /// center noticeably away from the center of its bounds.
+    #[serde(rename = "VDT029")]
+    UnevenVisualWeight,
 }
 
 impl DiagnosticCode {
@@ -381,6 +385,7 @@ impl DiagnosticCode {
             Self::ForegroundOpaque => "VDT026",
             Self::TooLargeToCompile => "VDT027",
             Self::OffCenterContent => "VDT028",
+            Self::UnevenVisualWeight => "VDT029",
         }
     }
 }

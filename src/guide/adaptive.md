@@ -2,8 +2,12 @@
 
 ```sh
 vdt inspect logo.svg --as adaptive-foreground --fit 66 --format json
+# Example: try optical centring for VDT029, then preview the recommended fit.
+vdt inspect logo.svg --as adaptive-foreground --fit 66 --fit-to optical --format json
+vdt preview --foreground logo.svg --background-color '#3DDC84' \
+    --monochrome logo.svg --fit-to optical --fit 42 -o preview.png
 vdt adaptive --foreground logo.svg --background-color '#3DDC84' \
-    --monochrome logo.svg --fit 66 -o app/src/main/res
+    --monochrome logo.svg --fit-to optical --fit 42 -o app/src/main/res
 ```
 
 `adaptive` writes an adaptive icon (API 26+) into a `res/` directory: the
@@ -41,7 +45,10 @@ scaled to, centered on the 108dp layer.
 - Keep the default 108 only when the SVG was drawn on the full 108dp adaptive
   layer with its padding built in. Inspect it anyway: `safe_zone` says
   whether that padding is enough.
-- Otherwise inspect at 66 and read `safe_zone` in the JSON (`Safe zone:` and
+- Otherwise inspect at 66. Choose centring before size: if `VDT029` reports
+  uneven weight, try `--fit-to optical` first. Inspect again with the chosen
+  `--fit-to`, because it changes the fit advice.
+- Read `safe_zone` in the JSON (`Safe zone:` and
   `Fit:` in text). A launcher mask is a *circle* 72dp across, so what matters
   is how far the painted pixels reach from the centre, not the box:
   - `reach` is how far the furthest painted pixel sits from the centre, in
@@ -51,20 +58,19 @@ scaled to, centered on the 108dp layer.
     rendering the layer: it passes and one dp more does not (or it is 108).
     It is a ceiling, not a target.
   - `recommended_fit` is the largest fit that keeps the art within
-    `recommended_reach`, 30dp. That is a heuristic, not an Android rule: it
-    leaves 3dp of the safe circle free so the art does not crowd any mask
-    shape. Generate with it unless the user wants the mark bigger. Both fits
-    are measured; for another fit, inspect again at that fit.
+    `recommended_reach`, 26dp. This leaves 7dp inside the safe circle and
+    10dp to the circular mask edge. It is a starting point, not an Android
+    rule. Preview it before generating. If the mark looks crowded or small,
+    compare a nearby size under the masks and inspect the fit you choose.
 - Shape decides the numbers. A round mark filling its box can take
-  `--fit 66` (recommended about 59). A mark drawn into the corners of its box
+  `--fit 66` (recommended about 51). A mark drawn into the corners of its box
   tops out at about 47, because the corners of a 66dp box sit 46.7dp from the
-  centre (recommended about 42).
+  centre (recommended about 37).
 - `VDT019` is a warning past 36dp (clipped by a circular mask) and a note past
   33dp (outside the radius Android asks key content to stay inside), with half
   a dp of tolerance for antialiased edges, so `margin` can be slightly
   negative without a finding. Its suggestion names `max_fit` and
-  `recommended_fit` when they exist. Pass one, inspect again, and generate
-  with it.
+  `recommended_fit` when they exist. Inspect and preview the new fit.
 - `adaptive` applies one `--fit` to the foreground and the monochrome layer.
   When they are different SVGs, inspect both, take the smaller recommended
   fit, and inspect both again at it before generating.
@@ -73,7 +79,7 @@ scaled to, centered on the 108dp layer.
   rescales it. Redraw the art until there is no `VDT019` (`reach` below
   about 33.5), and aim for `recommended_reach` for the same comfortable room.
 - For SVG art, `recommended_fit` is missing when even `--fit 1` reaches past
-  30dp, and both are missing when not even `--fit 1` passes. With the
+  26dp, and both are missing when not even `--fit 1` passes. With the
   `adaptive` and `inspect` fits, paint past the viewBox is hidden, so neither
   happens.
 
@@ -104,6 +110,11 @@ does not count. Do not shift the viewBox by hand.
   is copied unchanged, so it could not move to stay aligned.
 
 ## Weight to one side: `--fit-to optical`
+
+`VDT029` names the heavier side and how far optical centring moves the
+bounds compared with `--fit-to content` at the same fit. For example, a
+top-heavy mark moves down. The note can appear even when `VDT028` does not:
+the bounds can be centred while most of the paint sits above the centre.
 
 Centring the bounds is not what the eye sees for a shape whose weight sits
 to one side: a triangle with its apex up looks low, a play triangle looks

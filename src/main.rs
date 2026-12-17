@@ -903,6 +903,7 @@ fn print_diagnostics(input: &Path, diagnostics: &[Diagnostic], notes: &[&str]) {
             DiagnosticCode::BackgroundCropped.as_str(),
             DiagnosticCode::OutsideSafeZone.as_str(),
             DiagnosticCode::OffCenterContent.as_str(),
+            DiagnosticCode::UnevenVisualWeight.as_str(),
         ]
         .contains(&diagnostic.code.as_str())
             || notes.contains(&diagnostic.code.as_str());
@@ -969,34 +970,32 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
     // leaves the resource directory untouched. The foreground and monochrome
     // SVGs are converted before either is placed, because under
     // --fit-to content and optical they share one placement.
-    let foreground_svg = match &args.foreground {
+    let mut foreground_svg = match &args.foreground {
         Some(path) => match convert_layer(conversion, path, "--foreground-image") {
             Some(asset) => Some((path, asset)),
             None => return Ok(Outcome::Failed),
         },
         None => None,
     };
-    let monochrome_svg = match &args.monochrome {
+    let mut monochrome_svg = match &args.monochrome {
         Some(path) => match convert_layer(conversion, path, "--monochrome-image") {
             Some(asset) => Some((path, asset)),
             None => return Ok(Outcome::Failed),
         },
         None => None,
     };
-    let layer_fit = shared_fit(
-        Fit::contain(fit),
-        args.fit_to.map_or(FitTo::ViewBox, FitTo::from),
+    place_foregrounds(
+        fit,
+        args.fit_to,
+        args.foreground_image.is_some() || args.monochrome_image.is_some(),
         foreground_svg
-            .iter()
-            .chain(&monochrome_svg)
+            .iter_mut()
+            .chain(&mut monochrome_svg)
             .map(|(_, asset)| asset),
-    );
+    )?;
     let (foreground, foreground_reference) = match (foreground_svg, &args.foreground_image) {
-        (Some((path, asset)), _) => {
-            let Some(layer) = place_layer(path, asset, layer_fit, IconKind::AdaptiveForeground)
-            else {
-                return Ok(Outcome::Failed);
-            };
+        (Some((path, layer)), _) => {
+            print_findings(path, &layer.analysis);
             files.push((
                 drawable_dir.join(&foreground_name).with_extension("xml"),
                 drawable_xml(&layer, args.optimize, args.pretty),
@@ -1063,11 +1062,8 @@ fn adaptive(args: AdaptiveArgs) -> Result<Outcome> {
         (None, None, None) => unreachable!("clap requires a background layer"),
     };
     let monochrome_reference = match (monochrome_svg, &args.monochrome_image) {
-        (Some((path, asset)), _) => {
-            let Some(layer) = place_layer(path, asset, layer_fit, IconKind::AdaptiveForeground)
-            else {
-                return Ok(Outcome::Failed);
-            };
+        (Some((path, layer)), _) => {
+            print_findings(path, &layer.analysis);
             files.push((
                 drawable_dir.join(&monochrome_name).with_extension("xml"),
                 drawable_xml(&layer, args.optimize, args.pretty),
@@ -1611,34 +1607,38 @@ fn preview_layers(args: &PreviewArgs) -> Result<Option<vdtoolkit::AdaptiveIcon>>
     // The foreground and monochrome SVGs are converted before either is
     // placed, because under --fit-to content they share one placement, as
     // in `adaptive`.
-    let foreground_svg = args
+    let mut foreground_svg = args
         .foreground
         .as_ref()
         .map(|path| (path, convert_layer(conversion, path, "--foreground-image")));
-    let monochrome_svg = args
+    let mut monochrome_svg = args
         .monochrome
         .as_ref()
         .map(|path| (path, convert_layer(conversion, path, "--monochrome-image")));
-    let layer_fit = shared_fit(
-        Fit::contain(fit),
-        args.fit_to.map_or(FitTo::ViewBox, FitTo::from),
-        foreground_svg
-            .iter()
-            .chain(&monochrome_svg)
-            .filter_map(|(_, asset)| asset.as_ref()),
-    );
     // When either failed there is no shared placement to report findings
     // against, so neither is placed, as `adaptive` stops at the failure.
     let converted = foreground_svg
         .iter()
         .chain(&monochrome_svg)
         .all(|(_, asset)| asset.is_some());
+    if converted {
+        place_foregrounds(
+            fit,
+            args.fit_to,
+            args.foreground_image.is_some() || args.monochrome_image.is_some(),
+            foreground_svg
+                .iter_mut()
+                .chain(&mut monochrome_svg)
+                .filter_map(|(_, asset)| asset.as_mut()),
+        )?;
+    }
     let placed = |(path, asset): (&PathBuf, Option<Asset>)| {
         if !converted {
             return None;
         }
-        place_layer(path, asset?, layer_fit, IconKind::AdaptiveForeground)
-            .map(|asset| PreviewLayer::vector(&asset))
+        let asset = asset?;
+        print_findings(path, &asset.analysis);
+        Some(PreviewLayer::vector(&asset))
     };
     let foreground = match (foreground_svg, &args.foreground_image) {
         (Some(svg), _) => placed(svg),
@@ -1804,7 +1804,13 @@ fn adaptive_layer(
     kind: IconKind,
     image_flag: &str,
 ) -> Option<Asset> {
-    place_layer(input, convert_layer(args, input, image_flag)?, fit, kind)
+    let mut asset = convert_layer(args, input, image_flag)?;
+    asset
+        .to_icon(kind, fit)
+        .map_err(|error| print_error(Some(input), &error))
+        .ok()?;
+    print_findings(input, &asset.analysis);
+    Some(asset)
 }
 
 /// Convert one layer SVG, or report the failure with its path and return
@@ -1831,63 +1837,29 @@ fn convert_layer(args: Conversion, input: &Path, image_flag: &str) -> Option<Ass
         .ok()
 }
 
-/// Fit a converted layer as `kind`, printing its findings, or report the
-/// failure with its path and return `None`.
-fn place_layer(input: &Path, mut asset: Asset, fit: Fit, kind: IconKind) -> Option<Asset> {
-    match asset.to_icon(kind, fit) {
-        Ok(()) => {
-            print_findings(input, &asset.analysis);
-            Some(asset)
-        }
-        Err(error) => {
-            print_error(Some(input), &error);
-            None
+fn place_foregrounds<'a>(
+    size: f32,
+    target: Option<FitToArg>,
+    has_image: bool,
+    mut layers: impl Iterator<Item = &'a mut Asset>,
+) -> Result<()> {
+    if let Some(layer) = layers.next() {
+        let fit = Fit {
+            to: target.map_or(FitTo::ViewBox, FitTo::from),
+            ..Fit::contain(size)
+        };
+        layer.to_adaptive_foreground(fit, layers.next())?;
+        if has_image {
+            // A raster companion cannot move with the SVG.
+            layer.analysis.diagnostics.retain(|d| {
+                !matches!(
+                    d.code,
+                    DiagnosticCode::UnevenVisualWeight | DiagnosticCode::OffCenterContent
+                )
+            });
         }
     }
-}
-
-/// The fit for layers that must line up, such as a foreground and its
-/// monochrome version. Under [`FitTo::Content`] they are centered on the
-/// union of their content, so each keeps its position relative to the other.
-/// Under [`FitTo::Optical`] that union is centered optically, toward the mean
-/// of the layers' painted centers: each layer counts once, so a foreground
-/// that paints more than its monochrome version does not outweigh it.
-fn shared_fit<'a>(fit: Fit, to: FitTo, layers: impl Iterator<Item = &'a Asset>) -> Fit {
-    if !matches!(to, FitTo::Content | FitTo::Optical) {
-        return Fit { to, ..fit };
-    }
-    let layers: Vec<&Asset> = layers.collect();
-    let region = layers
-        .iter()
-        .filter_map(|layer| layer.content_region(fit))
-        .reduce(|a, b| Bounds {
-            left: a.left.min(b.left),
-            top: a.top.min(b.top),
-            right: a.right.max(b.right),
-            bottom: a.bottom.max(b.bottom),
-        });
-    let centers: Vec<(f32, f32)> = if to == FitTo::Optical {
-        layers
-            .iter()
-            .filter_map(|layer| layer.content_center(fit))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let to = match (region, centers.len()) {
-        (None, _) => FitTo::ViewBox,
-        (Some(region), 0) => FitTo::Region(region),
-        (Some(region), count) => {
-            let (x, y) = centers
-                .iter()
-                .fold((0.0, 0.0), |(x, y), center| (x + center.0, y + center.1));
-            FitTo::OpticalRegion {
-                region,
-                center: (x / count as f32, y / count as f32),
-            }
-        }
-    };
-    Fit { to, ..fit }
+    Ok(())
 }
 
 fn validate_resource_name(name: &str) -> Result<()> {

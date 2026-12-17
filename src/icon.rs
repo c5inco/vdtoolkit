@@ -74,7 +74,8 @@ impl Asset {
     /// reaches, the largest fit without `VDT019`, and a heuristic recommended
     /// fit. One whose content leaves the 66dp safe zone also gets `VDT019`,
     /// whose suggestion names both fits, and one whose content a viewBox fit
-    /// leaves off the layer's center gets a `VDT028` note. An adaptive
+    /// leaves off the layer's center gets a `VDT028` note. `VDT029` suggests
+    /// optical centering when the artwork's weight sits to one side. An adaptive
     /// background that does not paint every pixel of the layer gets `VDT020`,
     /// and an adaptive
     /// background that [`FitMode::Cover`] scaled past the edges of the layer
@@ -136,36 +137,7 @@ impl Asset {
                 }
             }
             IconKind::AdaptiveForeground => {
-                self.fit_adaptive_layer(fit)?;
-                if fit.to == FitTo::ViewBox {
-                    self.analysis.diagnostics.extend(self.off_center_finding());
-                }
-                if let Some(reach) = self.painted_reach() {
-                    let zone = adaptive::SafeZone::of_fitted(&self.drawable, fit.size, reach);
-                    let remedy = match (zone.max_fit, zone.recommended_fit) {
-                        (Some(max), Some(recommended)) => format!(
-                            "Scale the artwork into the circle with --fit {} or smaller; --fit {} \
-                             leaves it comfortable room (a heuristic: content within {}dp of the \
-                             centre).",
-                            crate::xml::number(max),
-                            crate::xml::number(recommended),
-                            crate::xml::number(zone.recommended_reach)
-                        ),
-                        (Some(max), None) => format!(
-                            "Scale the artwork into the circle with --fit {} or smaller.",
-                            crate::xml::number(max)
-                        ),
-                        (None, _) => {
-                            "No --fit of 1dp or more brings the content inside the circle; \
-                              center the fit region on the content."
-                                .to_owned()
-                        }
-                    };
-                    self.analysis
-                        .diagnostics
-                        .extend(adaptive::safe_zone_finding(reach, "content", remedy));
-                    self.analysis.safe_zone = Some(zone);
-                }
+                self.to_adaptive_foreground(fit, None)?;
             }
             IconKind::AdaptiveBackground => {
                 // A background is placed by its viewBox: it is meant to fill
@@ -239,10 +211,86 @@ impl Asset {
         Ok(())
     }
 
+    /// Place a foreground and optional monochrome SVG together. Content fits
+    /// use the union of their bounds, optical fits the mean of their painted
+    /// centers. The foreground carries any shared optical advice.
+    pub fn to_adaptive_foreground(
+        &mut self,
+        mut fit: Fit,
+        monochrome: Option<&mut Asset>,
+    ) -> Result<()> {
+        let mut note = None;
+        if matches!(fit.to, FitTo::ViewBox | FitTo::Content | FitTo::Optical) {
+            let layers = std::iter::once(&*self).chain(monochrome.as_deref());
+            let region = layers
+                .clone()
+                .filter_map(|layer| layer.content_region(fit))
+                .reduce(|a, b| Bounds {
+                    left: a.left.min(b.left),
+                    top: a.top.min(b.top),
+                    right: a.right.max(b.right),
+                    bottom: a.bottom.max(b.bottom),
+                });
+            if let Some(region) = region {
+                let center = layers
+                    .filter_map(|layer| layer.content_center(fit))
+                    .reduce(|a, b| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0));
+                if fit.to != FitTo::Optical {
+                    note = center.and_then(|center| optical_finding(fit, region, center));
+                }
+                fit.to = match (fit.to, center) {
+                    (FitTo::ViewBox, _) => FitTo::ViewBox,
+                    (FitTo::Optical, Some(center)) => FitTo::OpticalRegion { region, center },
+                    _ => FitTo::Region(region),
+                };
+            }
+        }
+        self.place_foreground(fit, note.is_some())?;
+        if let Some(layer) = monochrome {
+            layer.place_foreground(fit, note.is_some())?;
+        }
+        self.analysis.diagnostics.extend(note);
+        Ok(())
+    }
+
+    fn place_foreground(&mut self, fit: Fit, suggest_optical: bool) -> Result<()> {
+        self.fit_adaptive_layer(fit)?;
+        if fit.to == FitTo::ViewBox {
+            self.analysis
+                .diagnostics
+                .extend(self.off_center_finding(suggest_optical));
+        }
+        if let Some(reach) = self.painted_reach() {
+            let zone = adaptive::SafeZone::of_fitted(&self.drawable, fit.size, reach);
+            let remedy = match (zone.max_fit, zone.recommended_fit) {
+                (Some(max), Some(recommended)) => format!(
+                    "Scale the artwork into the circle with --fit {} or smaller; --fit {} \
+                     leaves it comfortable room (a heuristic: content within {}dp of the \
+                     centre).",
+                    crate::xml::number(max),
+                    crate::xml::number(recommended),
+                    crate::xml::number(zone.recommended_reach)
+                ),
+                (Some(max), None) => format!(
+                    "Scale the artwork into the circle with --fit {} or smaller.",
+                    crate::xml::number(max)
+                ),
+                (None, _) => "No --fit of 1dp or more brings the content inside the circle; \
+                      center the fit region on the content."
+                    .to_owned(),
+            };
+            self.analysis
+                .diagnostics
+                .extend(adaptive::safe_zone_finding(reach, "content", remedy));
+            self.analysis.safe_zone = Some(zone);
+        }
+        Ok(())
+    }
+
     /// A note when a fitted foreground's content is centered noticeably away
     /// from the layer's center, which `--fit-to content` and
     /// `--fit-to optical` correct.
-    fn off_center_finding(&self) -> Option<Diagnostic> {
+    fn off_center_finding(&self, suggest_optical: bool) -> Option<Diagnostic> {
         let bounds =
             adaptive::painted_bounds(&self.drawable, self.analysis.metrics.content_bounds?)?;
         let center = adaptive::ADAPTIVE_ICON_SIZE / 2.0;
@@ -251,39 +299,24 @@ impl Asset {
         if dx.hypot(dy) <= OFF_CENTER_NOTE {
             return None;
         }
-        let axis = |offset: f32, negative: &str, positive: &str| {
-            (offset.abs() >= 0.05).then(|| {
-                format!(
-                    "{}dp {}",
-                    short(offset.abs()),
-                    if offset < 0.0 { negative } else { positive }
-                )
-            })
+        let offset = displacement(dx, dy, ["left of", "right of", "above", "below"]);
+        let advice = if suggest_optical {
+            "try --fit-to optical to account for its uneven weight"
+        } else {
+            "--fit-to content centers the bounds; keep the viewBox if the offset is deliberate"
         };
-        let offset = [axis(dx, "left of", "right of"), axis(dy, "above", "below")]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" and ");
         Some(Diagnostic {
             code: DiagnosticCode::OffCenterContent,
             severity: Severity::Info,
             message: format!(
-                "the content's center is {offset} the layer's center, because the artwork is \
-                 off-center in its viewBox and --fit centers the viewBox; --fit-to content \
-                 centers the content, and --fit-to optical centers it by its weight, that of \
-                 the foreground and monochrome together when both are given"
+                "the content's center is {offset} the layer's center because --fit centers the viewBox; {advice}"
             ),
             location: None,
-            suggestion: Some(
-                "Pass --fit-to content to scale and center the painted content instead, or \
-                 --fit-to optical when its weight sits to one side, as a triangle's or a map \
-                 pin's does, then inspect again: --fit then sizes the content, not the viewBox. \
-                 Both need the foreground and any monochrome layer as SVGs. If the offset is \
-                 deliberate optical centering, keep the viewBox fit or use --fit-to optical, \
-                 which centers optically by itself."
-                    .to_owned(),
-            ),
+            suggestion: Some(if suggest_optical {
+                "Inspect again with --fit-to optical before choosing --fit: it sizes the painted content instead of the viewBox."
+            } else {
+                "For unintended padding, inspect again with --fit-to content before choosing --fit."
+            }.to_owned()),
         })
     }
 
@@ -294,6 +327,59 @@ impl Asset {
             bounds.left > 1e-3 || bounds.top > 1e-3 || bounds.right < far || bounds.bottom < far
         })
     }
+}
+
+fn optical_finding(fit: Fit, region: Bounds, center: (f32, f32)) -> Option<Diagnostic> {
+    let (zoom, x, y) = fit.region_placement(region, Some(center))?;
+    let middle = adaptive::ADAPTIVE_ICON_SIZE / 2.0;
+    // The SVG may already have padding that centers its optical anchor.
+    if fit.to == FitTo::ViewBox && (x - middle).hypot(y - middle) <= OFF_CENTER_NOTE {
+        return None;
+    }
+    let dx = ((region.left + region.right) / 2.0 - x) * zoom;
+    let dy = ((region.top + region.bottom) / 2.0 - y) * zoom;
+    if dx.hypot(dy) <= OFF_CENTER_NOTE {
+        return None;
+    }
+    let weight = if dy.abs() > dx.abs() {
+        if dy > 0.0 { "top" } else { "bottom" }
+    } else if dx > 0.0 {
+        "left"
+    } else {
+        "right"
+    };
+    let shift = displacement(dx, dy, ["left", "right", "up", "down"]);
+    Some(Diagnostic {
+        code: DiagnosticCode::UnevenVisualWeight,
+        severity: Severity::Info,
+        message: format!(
+            "the artwork is {weight}-heavy; --fit-to optical shifts the bounds \
+             {shift} compared with --fit-to content"
+        ),
+        location: None,
+        suggestion: Some(
+            "Preview with --fit-to optical, then inspect again before choosing --fit. \
+             Optical centering can also shrink the artwork to keep it inside the fit square."
+                .to_owned(),
+        ),
+    })
+}
+
+fn displacement(dx: f32, dy: f32, [left, right, up, down]: [&str; 4]) -> String {
+    let axis = |offset: f32, negative: &str, positive: &str| {
+        (offset.abs() >= 0.05).then(|| {
+            format!(
+                "{}dp {}",
+                short(offset.abs()),
+                if offset < 0.0 { negative } else { positive }
+            )
+        })
+    };
+    [axis(dx, left, right), axis(dy, up, down)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" and ")
 }
 
 /// What flattening changed, as `2 colors and 1 gradient`.

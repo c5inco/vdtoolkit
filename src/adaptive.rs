@@ -43,10 +43,10 @@ const SAFE_REACH: f32 = ADAPTIVE_ICON_SAFE_RADIUS + REACH_TOLERANCE;
 
 /// Radius in dp that the recommended fit aims painted content at.
 ///
-/// This is a heuristic, not an Android rule: it leaves 3dp of the safe circle
-/// free, so the artwork does not crowd the edge of any mask shape, and puts a
-/// round mark at 60dp across, inside the 48–66dp Android suggests for a logo.
-pub const ADAPTIVE_ICON_RECOMMENDED_REACH: f32 = 30.0;
+/// This heuristic leaves 10dp to the circular mask, even at the corners of
+/// a wide mark. A round mark comes out about 52dp across, inside the 48–66dp
+/// Android suggests for a logo.
+pub const ADAPTIVE_ICON_RECOMMENDED_REACH: f32 = 26.0;
 
 /// Where painted content sits relative to the circle Android asks key content
 /// of an adaptive foreground or monochrome layer to stay inside.
@@ -403,11 +403,7 @@ impl Fit {
         viewport_height: f32,
         canvas: f32,
     ) -> (f32, f32, f32) {
-        let extent = |width: f32, height: f32| match self.mode {
-            FitMode::Contain => width.max(height),
-            FitMode::Cover => width.min(height),
-        };
-        let scale = self.size / extent(viewport_width, viewport_height);
+        let scale = self.size / self.extent(viewport_width, viewport_height);
         let dx = (canvas - viewport_width * scale) / 2.0;
         let dy = (canvas - viewport_height * scale) / 2.0;
         let (region, painted) = match self.to {
@@ -415,10 +411,34 @@ impl Fit {
             FitTo::OpticalRegion { region, center } => (region, Some(center)),
             FitTo::ViewBox | FitTo::Content | FitTo::Optical => return (scale, dx, dy),
         };
+        let Some((zoom, anchor_x, anchor_y)) = self.region_placement(region, painted) else {
+            return (scale, dx, dy);
+        };
+        let center = canvas / 2.0;
+        (
+            scale * zoom,
+            center + (dx - anchor_x) * zoom,
+            center + (dy - anchor_y) * zoom,
+        )
+    }
+
+    fn extent(self, width: f32, height: f32) -> f32 {
+        match self.mode {
+            FitMode::Contain => width.max(height),
+            FitMode::Cover => width.min(height),
+        }
+    }
+
+    /// Zoom and anchor in layer dp, before the region is recentered.
+    pub(crate) fn region_placement(
+        self,
+        region: Bounds,
+        painted: Option<(f32, f32)>,
+    ) -> Option<(f32, f32, f32)> {
         let (width, height) = (region.right - region.left, region.bottom - region.top);
         let valid = |side: f32| side.is_finite() && side > 0.0;
         if !(valid(width) && valid(height)) {
-            return (scale, dx, dy);
+            return None;
         }
         // The point that goes on the canvas center: the region's center, or
         // part of the way from it toward the painted center.
@@ -448,16 +468,11 @@ impl Fit {
             }
         };
         let zoom = self.size
-            / extent(
+            / self.extent(
                 span(anchor_x, middle_x, width, region.left, region.right),
                 span(anchor_y, middle_y, height, region.top, region.bottom),
             );
-        let center = canvas / 2.0;
-        (
-            scale * zoom,
-            center + (dx - anchor_x) * zoom,
-            center + (dy - anchor_y) * zoom,
-        )
+        Some((zoom, anchor_x, anchor_y))
     }
 
     /// Fraction of the source's area that falls outside a `canvas` dp square,

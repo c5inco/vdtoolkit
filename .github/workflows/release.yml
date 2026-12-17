@@ -47,6 +47,8 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            # Keep the linker on Ubuntu 22.04 even when GitHub changes the host.
+            container: buildpack-deps:jammy@sha256:67c7b3dd885d3024fadb2cc0429d5bad5073205465a7694143de6c6f560fd61e
             target: x86_64-unknown-linux-gnu
             executable: vdt
           - os: macos-15-intel
@@ -59,12 +61,19 @@ jobs:
             target: x86_64-pc-windows-msvc
             executable: vdt.exe
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Verify Linux compatibility
+        if: runner.os == 'Linux'
+        run: |
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.35'
+          target/${{ matrix.target }}/release/vdt tools/eval-fit/fixtures/Orbit.svg -o orbit.xml
+          test -s orbit.xml
       - name: Package
         shell: bash
         run: |

@@ -8,6 +8,8 @@ Output is deterministic across machines, and anything VectorDrawable cannot rend
 
 > **Note:** `vdtoolkit` is not published to crates.io yet. Use a prebuilt binary from [Releases](https://github.com/c5inco/vdtoolkit/releases) (macOS, Linux, Windows) or install from source with Rust 1.85+.
 
+On Linux x86-64, the v0.7.0 and v0.8.0 binaries require glibc 2.43. Newer builds target glibc 2.35 (Ubuntu 22.04) or later. Check with `getconf GNU_LIBC_VERSION`. For older glibc or musl, build from source:
+
 ```sh
 cargo install --git https://github.com/c5inco/vdtoolkit --locked
 # or from a local clone:

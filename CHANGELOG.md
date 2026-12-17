@@ -6,6 +6,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Linux x86-64 release binary now runs on glibc 2.35 and newer. The
+  v0.7.0 and v0.8.0 binaries required glibc 2.43.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

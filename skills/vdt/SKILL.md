@@ -43,9 +43,9 @@ not install it, say what you would have generated and leave it to them.
 With their agreement, install a release binary: on macOS or Linux into
 `~/.local/bin`, on Windows into a directory the user chooses. Assets
 are named `vdtoolkit-<tag>-<target>.tar.gz`, each with a `.sha256` beside it;
-targets are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
+targets are `aarch64-apple-darwin`,
 `x86_64-unknown-linux-gnu` (glibc only), and `x86_64-pc-windows-msvc`. On a
-host none of these fits, such as musl Linux or arm64 Linux, build from source
+host none of these fits, such as an Intel Mac, musl Linux, or arm64 Linux, build from source
 as below. On macOS or Linux, verify the checksum before extracting; the chain
 runs in a subshell and stops at the first failure:
 
